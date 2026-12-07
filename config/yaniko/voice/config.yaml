@@ -1,0 +1,32 @@
+_config_version: 41
+platform_toolsets:
+  cli: [voice]
+tools:
+  tool_search:
+    enabled: "off"
+plugins:
+  enabled: []
+mcp_servers: {}
+hooks: {}
+terminal:
+  backend: local
+skills:
+  creation_nudge_interval: 0
+  external_dirs: []
+curator:
+  enabled: false
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+auxiliary:
+  background_review:
+    enabled: false
+  title_generation:
+    enabled: false
+sessions:
+  auto_prune: false
+updates:
+  check: false
+telemetry:
+  shared_metrics:
+    enabled: false

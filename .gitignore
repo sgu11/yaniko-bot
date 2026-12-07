@@ -1,0 +1,24 @@
+# Host-owned or temporary data never belongs in source control.
+/data/
+/runtime/
+/secrets/
+/captures/
+/sessions/
+/logs/
+/cache/
+/backups/
+/third_party/
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.cookie
+*.token
+.bws-*
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+# config/yaniko/empty.env is an intentional tracked empty mount.

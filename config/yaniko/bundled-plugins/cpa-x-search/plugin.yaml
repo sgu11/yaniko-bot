@@ -1,0 +1,11 @@
+name: cpa-x-search
+version: 1.0.0
+description: Bounded X research through the host CPA broker
+author: Yaniko Bot
+kind: standalone
+provides_tools:
+  - cpa_x_search
+  - x_read_post
+  - x_account_timeline
+requires_env: []
+capabilities: []

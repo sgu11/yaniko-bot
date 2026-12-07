@@ -1,0 +1,38 @@
+[Unit]
+Description=NetBird HTTP ingress for Yaniko notifications
+Wants=network-online.target
+After=network-online.target yaniko-bot-discord.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/libexec/yaniko-bot-notify-ingress
+EnvironmentFile=-/etc/yaniko-bot/yaniko-endpoints.env
+DynamicUser=yes
+Group=yaniko-bot-notify-socket
+SupplementaryGroups=yaniko-bot-notify-socket
+LoadCredential=notify.token:/etc/yaniko-bot/notify.token
+LoadCredential=notify-targets.json:/etc/yaniko-bot/notify-targets.json
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=100.64.0.0/10 localhost
+LockPersonality=yes
+MemoryMax=64M
+CPUQuota=10%
+TasksMax=16
+UMask=0077
+StandardError=null
+Restart=on-failure
+RestartSec=15
+# Manual start only. Do not add an Install target or enable this unit.

@@ -1,0 +1,185 @@
+name: yaniko-bot
+services:
+  hermes:
+    image: docker.io/nousresearch/hermes-agent@sha256:2223ae201f9b5994468d6e6ec499fc92cfb4a451592c013a02d314ffdaafd860
+    platform: linux/arm64
+    user: "10000:10000"
+    entrypoint: ["/opt/hermes/.venv/bin/python", "/opt/yaniko-bot/socket-bridge.py"]
+    command: ["--help"]
+    working_dir: /workspace
+    init: true
+    read_only: true
+    network_mode: none
+    restart: "no"
+    cpus: 2.0
+    mem_limit: 2560m
+    memswap_limit: 2560m
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    stdin_open: true
+    tty: true
+    environment:
+      HOME: /opt/data/home
+      HERMES_HOME: /opt/data
+      HERMES_WRITE_SAFE_ROOT: /workspace
+      HERMES_CONTAINER: "1"
+      HERMES_MANAGED: yaniko
+      HERMES_BUNDLED_PLUGINS: /opt/yaniko-bot/bundled-plugins
+      HERMES_ENABLE_PROJECT_PLUGINS: "0"
+      HERMES_DISABLE_LAZY_INSTALLS: "1"
+      HERMES_LAZY_INSTALL_TARGET: /opt/hermes/disabled-lazy-packages
+      HERMES_TUI: "0"
+      OPENCODE_GO_BASE_URL: http://127.0.0.1:18080/v1
+      OPENCODE_GO_API_KEY: yaniko-bot-proxy
+      OPENAI_BASE_URL: http://127.0.0.1:18080/v1
+      # Loopback placeholder. The host proxy owns the upstream credential.
+      OPENAI_API_KEY: yaniko-bot-proxy
+      HTTP_PROXY: http://127.0.0.1:18080
+      HTTPS_PROXY: http://127.0.0.1:18080
+      NO_PROXY: 127.0.0.1,localhost
+      XDG_CONFIG_HOME: /opt/data/home/.config
+      XDG_CACHE_HOME: /opt/data/cache
+      XDG_DATA_HOME: /opt/data/home/.local/share
+      PYTHONNOUSERSITE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=268435456,mode=1777
+      - /run:rw,nosuid,nodev,noexec,size=16777216,mode=0755
+    volumes:
+      - type: bind
+        source: /etc/yaniko-bot/model-profile.json
+        target: /etc/yaniko-bot/model-profile.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/yaniko-bot/image-profile.json
+        target: /etc/yaniko-bot/image-profile.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/model_profiles.py
+        target: /opt/yaniko-bot/model_profiles.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/image_profiles.py
+        target: /opt/yaniko-bot/image_profiles.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/x_post.py
+        target: /opt/yaniko-bot/x_post.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/image_tasks.py
+        target: /opt/yaniko-bot/image_tasks.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/generated_image.py
+        target: /opt/yaniko-bot/generated_image.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/chart_tools.py
+        target: /opt/yaniko-bot/chart_tools.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/statistical_sources.py
+        target: /opt/yaniko-bot/statistical_sources.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/capabilities.py
+        target: /opt/yaniko-bot/capabilities.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/discord-turn.py
+        target: /opt/yaniko-bot/discord-turn.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/whalechan
+        target: /opt/yaniko-bot/whalechan
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/keyless_mcp.py
+        target: /opt/hermes/plugins/web/keyless_mcp.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/yaniko-bot/bundled-plugins
+        target: /opt/yaniko-bot/bundled-plugins
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/artifacts/socket-bridge.py
+        target: /opt/yaniko-bot/socket-bridge.py
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /run/yaniko-bot-model-proxy/proxy.sock
+        target: /run/opencode-go.sock
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/data/home
+        target: /opt/data
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/yaniko-bot/data/workspace
+        target: /workspace
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/yaniko-bot/config.yaml
+        target: /opt/data/config.yaml
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/yaniko-bot/empty.env
+        target: /opt/data/.env
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/yaniko-bot/SOUL.md
+        target: /opt/data/SOUL.md
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/yaniko-bot/skills
+        target: /opt/data/skills
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/yaniko-bot/empty-dir
+        target: /opt/data/plugins
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/yaniko-bot/empty-dir
+        target: /opt/data/hooks
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/yaniko-bot/empty-dir
+        target: /opt/data/cron
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /etc/yaniko-bot/empty-dir
+        target: /opt/data/profiles
+        read_only: true
+        bind: {create_host_path: false}
+    logging:
+      driver: none
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      yaniko.owner: yaniko
+      yaniko.upstream.version: v0.23.4
+      yaniko.upstream.revision: 8fc0374447313e276f6b9a2764bfc750190c966a

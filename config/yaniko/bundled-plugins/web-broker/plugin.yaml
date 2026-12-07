@@ -1,0 +1,8 @@
+name: web-broker
+version: 1.0.0
+description: "운영자 웹 브로커: SearXNG 검색과 Firecrawl 본문 추출"
+author: Yaniko Bot
+kind: standalone
+provides_tools: []
+requires_env: []
+capabilities: []

@@ -1,0 +1,32 @@
+services:
+  hermes-voice:
+    image: ${HERMES_VOICE_IMAGE:?set verified Hermes voice image}
+    platform: linux/amd64
+    restart: unless-stopped
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1.0
+    mem_limit: 1g
+    pids_limit: 128
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=134217728,mode=1777
+    environment:
+      VOICE_WEB_HOST: ${YANIKO_WEB_HOST:-${HERMES_VOICE_WEB_HOST:?set web broker host}}
+    volumes:
+      - ./voice-run:/run/hermes-voice
+      - ./secrets/hermes-voice-model.json:/run/secrets/hermes_voice_model:ro
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+    healthcheck:
+      test: ["CMD", "/opt/hermes/.venv/bin/python", "-c", "import json,socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/hermes-voice/worker.sock'); s.sendall(b'{\"type\":\"health\"}\\n'); assert json.loads(s.makefile().readline())=={'type':'ready'}"]
+      interval: 15s
+      timeout: 4s
+      retries: 4
+      start_period: 20s
+  xiaozhi-esp32-server:
+    environment:
+      HERMES_VOICE_SOCKET: /run/hermes-voice/worker.sock
+    volumes:
+      - ./voice-run:/run/hermes-voice:ro

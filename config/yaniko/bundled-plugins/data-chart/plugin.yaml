@@ -1,0 +1,13 @@
+name: data-chart
+version: 1.2.0
+description: "공개 통계·시계열 조회와 차트·표·다이어그램 PNG 첨부"
+author: Yaniko Bot
+kind: standalone
+provides_tools:
+  - get_market_history
+  - get_statistics
+  - render_chart
+  - render_pele
+  - render_table
+requires_env: []
+capabilities: []

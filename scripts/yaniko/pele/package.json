@@ -1,0 +1,8 @@
+{
+  "name": "yaniko-bot-pele",
+  "private": true,
+  "dependencies": {
+    "@resvg/resvg-js": "2.6.2",
+    "pele": "1.13.0"
+  }
+}

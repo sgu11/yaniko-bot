@@ -1,0 +1,9 @@
+name: convert-time
+version: 1.0.0
+description: "IANA 시간대와 해당 날짜의 DST를 적용해 한국시각으로 변환합니다."
+author: Yaniko Bot
+kind: standalone
+provides_tools:
+  - convert_time
+requires_env: []
+capabilities: []

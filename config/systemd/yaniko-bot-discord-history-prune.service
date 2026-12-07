@@ -1,0 +1,17 @@
+[Unit]
+Description=Expire private Yaniko Bot Discord conversation history
+ConditionPathIsDirectory=/var/lib/private/yaniko-bot-discord-history
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/yaniko-bot-discord/discord_history.py
+ProtectSystem=strict
+ReadWritePaths=/var/lib/private/yaniko-bot-discord-history
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+StandardError=null

@@ -1,0 +1,47 @@
+[Unit]
+Description=Yaniko Bot Discord gateway
+Requires=yaniko-bot-discord-worker.socket yaniko-bot-discord-worker2.socket
+After=yaniko-bot-discord-worker.socket yaniko-bot-discord-worker2.socket network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+ExecStart=/opt/yaniko-bot-discord/bin/python /usr/local/libexec/yaniko-bot-discord-gateway
+EnvironmentFile=-/etc/yaniko-bot/yaniko-endpoints.env
+DynamicUser=yes
+RuntimeDirectory=yaniko-bot-discord yaniko-bot-discord-notify
+RuntimeDirectoryMode=0700
+StateDirectory=yaniko-bot-discord2-stt yaniko-bot-discord-history yaniko-bot-discord-features
+StateDirectoryMode=0700
+SupplementaryGroups=yaniko-bot-discord-socket yaniko-bot-notify-socket
+LoadCredential=discord.key:/etc/yaniko-bot/discord.key
+LoadCredential=discord2.key:/etc/yaniko-bot/discord2.key
+LoadCredential=discord-routes.json:/etc/yaniko-bot/discord-routes.json
+LoadCredential=discord-history.json:/etc/yaniko-bot/discord-history.json
+LoadCredential=soniox-key:/etc/yaniko-bot/soniox.key
+LoadCredential=yaniko-bot-fishaudio.json
+LoadCredential=notify-targets.json:/etc/yaniko-bot/notify-targets.json
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryMax=384M
+CPUQuota=50%
+TasksMax=64
+UMask=0077
+StandardOutput=journal
+StandardError=null
+Restart=on-failure
+RestartSec=15
+# Manual start only. Do not add an Install target or enable this unit.

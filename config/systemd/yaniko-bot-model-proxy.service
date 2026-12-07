@@ -1,0 +1,38 @@
+[Unit]
+Description=Fixed upstream model proxy for Yaniko Bot
+Requires=yaniko-bot-model-proxy.socket
+After=yaniko-bot-model-proxy.socket network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/libexec/yaniko-bot-model-proxy
+EnvironmentFile=-/etc/yaniko-bot/yaniko-endpoints.env
+DynamicUser=yes
+SupplementaryGroups=yaniko-bot-socket
+LoadCredential=litellm-key:/etc/yaniko-bot/litellm.key
+LoadCredential=cpa-key:/etc/yaniko-bot/cpa.key
+StateDirectory=yaniko-bot-model-proxy
+StateDirectoryMode=0755
+RuntimeDirectory=yaniko-bot-model-proxy-usage
+RuntimeDirectoryMode=0755
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryMax=256M
+CPUQuota=100%
+TasksMax=64
+UMask=0077
+StandardOutput=journal
+StandardError=null
+Restart=no

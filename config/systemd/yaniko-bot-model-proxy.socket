@@ -1,0 +1,12 @@
+[Unit]
+Description=Manual Unix socket for the Yaniko Bot model proxy
+
+[Socket]
+ListenStream=/run/yaniko-bot-model-proxy/proxy.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=yaniko-bot-socket
+DirectoryMode=0755
+RemoveOnStop=yes
+
+# Intentionally no Install section: activate only through the operator helper.

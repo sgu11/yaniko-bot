@@ -1,0 +1,9 @@
+name: x-cookie-search
+version: 1.0.0
+description: "X 공개 게시물 검색. 최대 3개 결과이며 전체 검색을 보장하지 않습니다."
+author: Yaniko Bot
+kind: standalone
+provides_tools:
+  - x_cookie_search
+requires_env: []
+capabilities: []

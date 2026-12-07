@@ -1,0 +1,12 @@
+[Unit]
+Description=Manual Unix socket for read-only Yaniko Bot X search
+
+[Socket]
+ListenStream=/run/yaniko-bot-x-search/search.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=yaniko-bot-socket
+DirectoryMode=0755
+RemoveOnStop=yes
+
+# Intentionally no Install section: operator-controlled activation only.

@@ -1,0 +1,45 @@
+[Unit]
+Description=Restricted Discord relay for Yaniko Bot (second server)
+Requires=yaniko-bot-discord-worker2.socket
+After=yaniko-bot-discord-worker2.socket network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+ExecStart=/opt/yaniko-bot-discord/bin/python /usr/local/libexec/yaniko-bot-discord-relay
+EnvironmentFile=-/etc/yaniko-bot/yaniko-endpoints.env
+DynamicUser=yes
+RuntimeDirectory=yaniko-bot-discord2
+RuntimeDirectoryMode=0700
+StateDirectory=yaniko-bot-discord2-stt
+StateDirectoryMode=0700
+SupplementaryGroups=yaniko-bot-discord-socket
+LoadCredential=discord.key:/etc/yaniko-bot/discord2.key
+LoadCredential=soniox-key:/etc/yaniko-bot/soniox.key
+Environment=HERMES_DISCORD_WORKER_SOCK=/run/yaniko-bot-discord-worker2/worker.sock
+Environment=HERMES_DISCORD_CONTROL_SOCK=/run/yaniko-bot-discord2/control.sock
+Environment=HERMES_DISCORD_PEER_FILE=/etc/yaniko-bot/discord-peer2.id
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryMax=192M
+CPUQuota=25%
+TasksMax=32
+UMask=0077
+StandardOutput=journal
+StandardError=null
+Restart=on-failure
+RestartSec=15
+# Manual start only. Do not add an Install target or enable this unit.

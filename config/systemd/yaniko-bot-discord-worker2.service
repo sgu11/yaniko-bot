@@ -1,0 +1,39 @@
+[Unit]
+Description=Yaniko Bot query-only Discord worker (second server)
+Requires=yaniko-bot-discord-worker2.socket
+After=yaniko-bot-discord-worker2.socket
+
+[Service]
+Type=simple
+User=yaniko-bot
+Group=yaniko-bot
+StateDirectory=yaniko-bot-discord-worker2
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 /usr/local/libexec/yaniko-bot-discord-worker
+ExecStopPost=/usr/bin/python3 /usr/local/libexec/yaniko-bot-discord-worker --cleanup
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HERMES_DISCORD_STACK=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/run/user/1003
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=192M
+CPUQuota=25%
+TasksMax=32
+TimeoutStopSec=35
+KillMode=mixed
+StandardOutput=journal
+StandardError=null
+Restart=no

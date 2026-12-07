@@ -1,0 +1,31 @@
+[Unit]
+Description=Yaniko Bot isolated cookie-owning read-only X search broker
+Requires=yaniko-bot-x-search.socket
+After=yaniko-bot-x-search.socket network-online.target
+
+[Service]
+ExecStart=/opt/yaniko-bot-x/bin/python /usr/local/libexec/yaniko-bot-x-search-server
+DynamicUser=yes
+LoadCredential=x.cookie:/etc/yaniko-bot/x.cookie
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryMax=192M
+CPUQuota=25%
+TasksMax=32
+UMask=0077
+StandardOutput=null
+StandardError=null
+Restart=no
