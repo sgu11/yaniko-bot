@@ -45,6 +45,7 @@ class TranslationTests(unittest.TestCase):
                 self.assertTrue(result['text'].startswith(caption + '\n\n' + comment))
                 self.assertEqual('확인하지 못했다냐' in result['text'], needs_translation is None)
             infer.assert_called_once()
+            self.assertIn('~냐', infer.call_args.args[0])
             self.assertEqual(infer.call_args.args[3], 55)
         plan = {'needs_translation': True, 'regions': [region()], 'description': comment,
                 'post_translation': caption}

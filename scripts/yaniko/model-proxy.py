@@ -1566,7 +1566,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 api_model = image_profile['api_model']
                 conn = http.client.HTTPSConnection(image_profile['host'], timeout=60, context=ssl.create_default_context())
                 body = {'model': api_model, 'prompt': provider_prompt(payload, editing=editing), 'n': 1,
-                        'quality': image_profile['quality'], 'size': '1024x1024', 'output_format': 'png'}
+                        'quality': image_profile['quality'], 'size': 'auto' if editing else '1024x1024',
+                        'output_format': 'png'}
                 if 'background' in payload:
                     body['background'] = payload['background']
                 try:

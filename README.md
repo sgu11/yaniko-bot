@@ -31,7 +31,7 @@
 
 ## 실제 파이프라인 출력 예시
 
-모든 예시와 이미지는 모의 목업이 아니라 이 저장소의 실제 파이프라인 모듈과 프로덕션 폰트(`NanumGothic` / `NotoSansCJKjp`)로 2026-12-07 공개 데이터를 조회해 생성한 출력입니다.
+모든 예시와 이미지는 모의 목업이 아니라 이 저장소의 실제 파이프라인·런타임 워커와 프로덕션 폰트(`NanumGothic` / `NotoSansCJKjp`)로 2026-12-07 기준 공개 데이터와 실제 링크를 처리해 생성한 출력입니다.
 
 ### 1. 대화형 질의 — 국장 시황 요약 (`market_brief.py` · `market_situation.py`)
 
@@ -44,7 +44,42 @@
 - 앞선 1차 시세 숫자를 반복하지 않고 장중 경로·종목 체감·수급·거시 맥락만 2개 문단으로 압축해 답합니다.
 - `지수만`/`숫자만`/`시세만`이라고 물으면 모델을 호출하지 않고 1차 검증 시세 카드 한 번으로 끝납니다.
 
-### 2. 모델 호출 없는 즉시 시세·캔들 카드 (`$BTC` · `$삼성전자 c` · `$금` · `$야간선물`)
+### 2. X 게시물 원문 · 이미지 자동 번역 (`x_post.py` · `image_tasks.py`)
+
+X(Twitter) 링크를 붙여넣으면 호스트 측 격리 X 프록시([`x-search-server.py`](scripts/yaniko/x-search-server.py))가 본문·인용·첨부 이미지를 수집하고, [`x_post.py`](scripts/yaniko/x_post.py)와 [`image_tasks.py`](scripts/yaniko/image_tasks.py)가 그림체와 말풍선 구도를 유지한 채 외국어 이미지 텍스트를 한국어로 직접 번역해 야니코(`~냐`) 코멘트와 함께 반환합니다.
+
+<p align="center">
+  <img src="assets/example-x-translation-portrait.png" alt="X 만화 원본과 야니코의 한국어 번역을 나란히 비교한 예시" width="800" />
+</p>
+
+- 실제 적용 사례: [`https://x.com/kuronek08881981/status/2129300074467631462`](https://x.com/kuronek08881981/status/2129300074467631462) (원본 게시물·이미지 출처: `@kuronek08881981`)
+- 960×1200 원본을 번역한 실제 출력은 1122×1402입니다. 두 이미지를 원래 비율로 맞춰 표시합니다.
+- 이미지 내부 번역문과 원문 본문 번역은 원래 어조를 유지하고, 야니코의 한 줄 코멘트만 `SOUL.md` 반말(`~냐`) 말투로 덧붙입니다.
+- 다중 사진 게시물은 `/photo/N`으로 특정 장을 지정하거나 최대 4장을 순서대로 번역할 수 있으며, Discord에 직접 올린 외국어 이미지 첨부 번역도 동일하게 지원합니다.
+
+### 3. 동영상 요약 — YouTube · Bilibili · MP4 첨부 (`video_analysis.py`)
+
+YouTube나 Bilibili 링크, 또는 Discord에 직접 첨부한 MP4 영상을 전달하면 [`video_analysis.py`](scripts/yaniko/video_analysis.py)가 호스트 경계에서 영상 내용을 분석해 핵심 전개와 주요 정보를 한국어로 요약합니다.
+
+<p align="center">
+  <img src="assets/example-video-summary.png" alt="실제 YouTube 영상 요약 출력 예시" width="760" />
+</p>
+
+- 실제 적용 사례: YouTube 예고편([`watch?v=jd_EHaE1AYQ`](https://www.youtube.com/watch?v=jd_EHaE1AYQ))
+- 격리된 Hermes 컨테이너에 외부 네트워크를 열지 않고 호스트 프록시 경계에서 영상 요청·제한·비용 회계를 통제합니다.
+
+### 4. 이미지 생성 · 편집 (`generated_image.py` · `cpa-image`)
+
+그림 생성이나 첨부 이미지 편집 요청은 [`generated_image.py`](scripts/yaniko/generated_image.py)가 호스트 모델 프록시의 이미지 경로로 라우팅합니다. 별도 화풍을 지정하지 않으면 깔끔한 2D 애니메이션 셀 스타일을 기본으로 적용하며, 장면 속 한국어 텍스트도 자연스럽게 반영합니다.
+
+<p align="center">
+  <img src="assets/example-image-gen.png" alt="실제 2D 애니메이션 셀 스타일 이미지 생성 출력 예시" width="760" />
+</p>
+
+- 텍스트-이미지 신규 생성뿐 아니라 Discord에 첨부한 이미지의 부분 수정·스타일 변환·문자 교체도 지원합니다.
+- 서버 관리자는 `/model` 명령으로 서비스 재시작 없이 서버별 이미지 생성 프로필을 전환할 수 있습니다.
+
+### 5. 모델 호출 없는 즉시 시세·캔들 카드 (`$BTC` · `$삼성전자 c` · `$금` · `$야간선물`)
 
 > **사용자**: `$BTC`
 >
@@ -57,7 +92,7 @@
 - 국내·해외 주식(`$삼성전자`, `$AAPL`, `$SOXL y`), 별칭(`$곱버스`, `$하닉`, `$삼전우`), 일·주·월·연봉(`c`/`w`/`m`/`y`), 원자재·환율·국채(`$금`, `$유가`, `$환율`, `$미국채10`), 코스피200 야간선물, 업비트 암호화폐(`$BTC`, `$ETH`, `$USDT`)를 별도 빠른 레인으로 처리합니다.
 - 성공한 차트의 요약은 해당 사용자의 후속 질문에 활용할 수 있도록 15분간 RAM에만 유지하며 영구 기억을 오염시키지 않습니다.
 
-### 3. 시계열·공개 통계 데이터 차트 (`data_chart.py` · `statistical_sources.py`)
+### 6. 시계열·공개 통계 데이터 차트 (`data_chart.py` · `statistical_sources.py`)
 
 > **사용자**: `@yaniko 최근 1년 달러 환율 추이 차트로 보여주고 흐름 요약해줘`
 >
@@ -73,7 +108,7 @@
 - [`data_chart.py`](scripts/yaniko/data_chart.py)가 네이버 시장지표 250거래일 관측값을 직접 조회·검증해 실제 날짜 간격 그대로 선/막대 PNG를 그립니다.
 - [`statistical_sources.py`](scripts/yaniko/statistical_sources.py)는 OECD·World Bank·OWID 8개 공개 지표를 키 없이 직접 조회해 단위·기간·결측을 검증합니다.
 
-### 4. Discord 자동 표 렌더링 (`visualization.py`)
+### 7. Discord 자동 표 렌더링 (`visualization.py`)
 
 Discord 본문은 Markdown 표를 안정적으로 렌더링하지 못합니다. 야니코는 항목 비교가 필요할 때 자동으로 Pillow 기반 PNG 표([`visualization.py`](scripts/yaniko/visualization.py))나 Pele Mermaid 도식([`pele/render.mjs`](scripts/yaniko/pele/render.mjs))을 첨부합니다.
 

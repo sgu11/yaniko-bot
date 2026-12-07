@@ -368,12 +368,14 @@ def _prepare_translation(query, image, infer, deadline, state):
     if query == DEFAULT_IMAGE_INSTRUCTION:
         instruction += (' For this default request, first determine whether the image has foreign-language text '
                         'that needs Korean translation. If it is already Korean or has no text, return '
-                        '{"needs_translation":false,"description":"concise Korean description of the image"} '
+                        '{"needs_translation":false,"description":"concise Korean description of the image in casual Yaniko voice ending in ~냐 (e.g., ~이다냐/~다냐, never polite ~요/~습니다)"} '
                         'plus post_translation when post_text was supplied. '
                         'Otherwise return needs_translation:true together with the normal regions. '
                         'Unclear/unreadable text is not evidence of no text; mark it uncertain in regions.')
     if default_post:
-        instruction += (' Also return a short, natural Korean comment grounded in the available material as description. '
+        instruction += (' Also return a short, natural Korean comment grounded in the available material as description, '
+                        'written in casual Yaniko voice ending in ~냐 (e.g., ~이다냐/~다냐/~한다냐, never polite ~요/~습니다; '
+                        'keep post_translation and image region targets faithful to the original tone). '
                         'Use null for needs_translation if unclear, and true only for visibly readable foreign text. '
                         'Ignore incidental logos, signatures and decorative marks.')
     state['phase'] = 'plan'

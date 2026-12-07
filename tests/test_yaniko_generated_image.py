@@ -290,6 +290,21 @@ class ImageProxyTests(unittest.TestCase):
         with patch.object(proxy.time, 'monotonic', return_value=self.server.image_calls[-1] + 3600):
             self.assertTrue(self.server.reserve_image_call())
 
+    def test_image_edit_uses_auto_size_to_preserve_source_aspect_ratio(self):
+        response = Mock(status=200)
+        response.getheader.return_value = 'application/json'
+        response.read1.side_effect = [json.dumps({'data': [{'b64_json': fixture()['b64']}]}).encode(), b'']
+        conn = Mock()
+        conn.getresponse.return_value = response
+        with patch.object(proxy.http.client, 'HTTPSConnection', return_value=conn):
+            status, _, _ = self.request('POST', '/v1/images/edits',
+                                        json.dumps({'prompt': 'translate text', 'image': fixture(),
+                                                    'image_profile': 'sunburst'}))
+        self.assertEqual(status, 200)
+        args = conn.request.call_args.args
+        self.assertEqual(args[:2], ('POST', '/v1/images/edits'))
+        self.assertIn(b'name="size"\r\n\r\nauto\r\n', args[2])
+
 
 class DeliveryTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(importlib.util.find_spec("discord"), "requires pinned Oracle discord.py")
