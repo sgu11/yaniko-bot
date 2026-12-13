@@ -6,7 +6,9 @@ from pathlib import Path
 from image_profiles import IMAGE_PROFILES, RETIRED_IMAGE_PRICING
 from generated_video import MODEL as VIDEO_MODEL
 USAGE_MAX_COUNT = 10 ** 15
-IMAGE_MODELS = frozenset(profile['model'] for profile in IMAGE_PROFILES.values()) | frozenset(RETIRED_IMAGE_PRICING)
+IMAGE_QUALITY = {model: 'low' for model in RETIRED_IMAGE_PRICING} | {
+    profile['model']: profile['quality'] for profile in IMAGE_PROFILES.values()
+}
 
 def valid_usage_record(value):
     if (not isinstance(value, dict)
@@ -26,9 +28,9 @@ def valid_usage_record(value):
         counts[key] = count
     if counts['cached'] > counts['input']:
         return None
-    if value['model'] in IMAGE_MODELS:
+    if value['model'] in IMAGE_QUALITY:
         if (value.get('kind') != 'image_generation' or type(value.get('images')) is not int
-                or value['images'] != 1 or value.get('quality') != 'low'
+                or value['images'] != 1 or value.get('quality') != IMAGE_QUALITY[value['model']]
                 or value.get('resolution') != '1k' or any(counts.values())):
             return None
     elif value['model'] == VIDEO_MODEL:

@@ -8,7 +8,7 @@
 
 [한국어](README.md) · [English](README.en.md)
 
-[Capability Map](#capability-map) · [Real Pipeline Outputs](#real-pipeline-outputs) · [Architecture](#architecture) · [Request Routing](#request-routing) · [Isolation Boundaries](#isolation-and-security-boundaries) · [Documentation](#documentation)
+[Capability Map](#capability-map) · [Real Pipeline Outputs](#real-pipeline-outputs) · [Architecture](#architecture) · [Request Routing](#request-routing) · [Isolation Boundaries](#isolation-and-security-boundaries) · [Documentation](#documentation) · [Search pipeline](#how-search-and-answer-generation-work-together) · [Benchmarks](#benchmark-results)
 
 </div>
 
@@ -16,6 +16,57 @@
 
 **Yaniko Bot** is a self-hosted Korean Discord assistant built around strict runtime isolation and verifiable public-data answers.
 A single unified gateway admits traffic across configured servers, channels, forums, and allowlisted DMs; each server runs a dedicated worker with its own curated memory and launches Hermes inside a read-only `network_mode: none` container that reaches LLMs, web search, statistics, and mapping APIs exclusively through a host-owned Unix-socket proxy.
+
+---
+
+## How search and answer generation work together
+
+“What will the airport train cost next month?” A fare table can match the query perfectly and still leave out the **effective date**. Yaniko evaluates how relevant each page is and whether the pages together support an answer.
+
+```mermaid
+flowchart TD
+    a{"Start search"} -->|"DeepSeek prefetch"| s["Extract terms from the question"]
+    a -->|"Model decides"| m["Call the search tool"]
+    s --> b["First SearXNG search"]
+    s -->|"If useful"| e["Flash query expansion<br/>Up to two extra searches"]
+    b --> f["Merge ranks by URL"]
+    e --> f
+    f --> j["Firecrawl excerpts<br/>Jev relevance and sufficiency"]
+    m -->|"Eligible search"| j
+    m -->|"Regular results"| t["Read more or answer"]
+    j -->|"Evidence gap"| x["Supplement within budget"]
+    x --> t
+    j -->|"Enough evidence"| y["Answer from evidence"]
+    t --> y
+```
+
+- **Start the first search early.** For eligible standalone questions, DeepSeek can start retrieval before the model issues a tool call. While SearXNG searches the initial terms, DeepSeek Flash generates extra queries only when needed. URLs that rank highly across searches receive more weight. Overlapping planning with retrieval can save time at the cost of extra requests.
+- **Check what the sources leave out.** On the review path, Firecrawl reads up to two pages in parallel. Jev scores each page for relevance and the set for sufficiency. A fare table without an effective date can trigger a supplementary search even if it ranks first. This review runs at most once per turn and cannot guarantee factual accuracy.
+- **Decide when to stop.** With usable excerpts and either no identified gap or a newly retrieved excerpt, DeepSeek can write the answer with tools disabled. Otherwise it can keep looking. Astra starts searches through model-selected tool calls. Ember chooses both searches and page reads. Context-dependent requests such as replies and attachments bypass speculative retrieval.
+
+[Turn handling](scripts/yaniko/discord-turn.py) · [Web broker](config/yaniko/bundled-plugins/web-broker/__init__.py) · [Model proxy](scripts/yaniko/model-proxy.py)
+
+## Benchmark results
+
+**Conversation and research** · 2026-12-13 · 48 tasks per model · `low` reasoning
+
+| Model | Completed | Quality / 100 | Mean | p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Astra 6.3 | 48/48 | 92.1 | 10.70 s | 23.63 s |
+| Ember 1.1 | 48/48 | 86.2 | 10.29 s | 22.22 s |
+| DeepSeek Flash | 48/48 | 84.8 | 8.56 s | 17.10 s |
+
+Each score covers the model and its research path together. Fixed search material and synthetic attachments exclude live web latency. Ember includes successful retests of two initial timeouts. These comparisons cannot isolate the effect of any single optimization.
+
+**Fast response times** · Separate run on the same day · 100/100 tasks completed per profile · `low` reasoning · Means in seconds
+
+| Requested profile | Returned tier | Chat, context and search (80) | OCR text translation (10) | Image reading (10) |
+| --- | --- | ---: | ---: | ---: |
+| Sol 6.2 Ultrafast | `default` | 1.87 | 2.05 | 1.25 |
+| Sol 6.2 Fast | `default` | 2.93 | 6.00 | 1.70 |
+| Astra 6.3 Fast | `fast` | 2.40 | 3.37 | 1.44 |
+
+Fast requested `priority` and Ultrafast requested `ultrafast`. Sol returned `default` for both, so scheduling priority remains unconfirmed. The two tables use different tasks and their timings are not directly comparable. [Aggregates displayed by the bot](scripts/yaniko/benchmark_data.py)
 
 ---
 
@@ -70,7 +121,7 @@ Sharing a YouTube or Bilibili link—or uploading an MP4 attachment directly to 
 
 ### 4. Image Generation & Editing (`generated_image.py` · `cpa-image`)
 
-Illustration generation and attachment edits are routed by [`generated_image.py`](scripts/yaniko/generated_image.py) through the host proxy's image route, defaulting to Yaniko's clean flat 2D anime cel style unless another style is specified.
+[`generated_image.py`](scripts/yaniko/generated_image.py) routes generation and attachment edits through the host proxy. Ask for a style explicitly, such as “draw it in 2D anime cel style.” For ordinary generation without a style request, the image model chooses a style based on the scene description.
 
 <p align="center">
   <img src="assets/example-image-gen.png" alt="Actual 2D anime cel image generation output" width="760" />
@@ -132,7 +183,7 @@ flowchart LR
     voice["Optional XiaoZhi Voice Worker<br/>voice-worker.py"] -->|"Unix Socket"| voiceAgent["Voice Hermes Runtime<br/>voice-agent.py"]
 ```
 
-- **Unified gateway, isolated workers**: One Discord connection enforces per-server FIFO admission (1 active turn, up to 3 queued, 1 per sender, 120s TTL) while keeping per-server model selection, turn locks, and curated memory separate.
+- **Unified gateway, isolated workers**: One Discord connection enforces per-server FIFO admission (1 active turn, up to 3 queued, 1 per sender, 120s TTL) while keeping per-server model selection, turn locks, and curated memory separate. During maintenance a connected gateway retains up to 32 message references per server for 24 hours. On resume it checks access and fetches the original questions in order.
 - **Credential separation**: The Hermes container never receives provider keys or cookies. Host `systemd` units inject each secret solely into its owning service via `LoadCredential`.
 - **Authenticated notification ingress**: `POST /v1/notify` supports Bearer auth, rate limits, idempotency keys, allowlisted aliases, and both text channels and forum posts.
 
@@ -178,10 +229,10 @@ flowchart TD
 | Path | Purpose |
 | --- | --- |
 | [`scripts/yaniko/`](scripts/yaniko/) | Unified gateway, relay, workers, model/X proxies, 108-rule topic router, market/chart/stats/map/media/notify/voice modules |
-| [`config/yaniko/`](config/yaniko/) | Full 285-line `SOUL.md`, `compose.yaml`, `config.yaml`, 5 bundled plugins, visualization & X skills, model/image profiles, deployment manifest |
+| [`config/yaniko/`](config/yaniko/) | `SOUL.md`, `compose.yaml`, `config.yaml`, 5 bundled plugins, visualization & X skills, model/image profiles, deployment manifest |
 | [`config/systemd/`](config/systemd/) | 15 `yaniko-bot-*` `DynamicUser` + `LoadCredential` + socket-activated systemd units |
 | [`docs/`](docs/) | Present-tense canonical architecture, feature, persona, and self-hosting guides plus public bot guide |
-| [`tests/`](tests/) | 50 unit test modules (424 passing tests) and 41 synthetic E2E scripts |
+| [`tests/`](tests/) | Unit tests and synthetic end-to-end scenarios |
 
 ---
 
@@ -196,7 +247,7 @@ python3 scripts/bot-guide.py build
 python3 tests/e2e_web_broker.py --source .
 ```
 
-For the full unit test suite (424 tests), use an isolated Python environment with `aiohttp`, `discord.py`, `Pillow`, `PyYAML`, and GNU Unifont (`unifont.otf`):
+For the full unit test suite, use an isolated Python environment with `aiohttp`, `discord.py`, `Pillow`, `PyYAML`, and GNU Unifont (`unifont.otf`):
 
 ```sh
 PYTHONPATH=tests python3 -m unittest discover -s tests -p 'test_yaniko*.py'

@@ -181,7 +181,7 @@ ROUTES = (
           '제조사 모델 비교 · 독립 실측 · 현지 판매처', '예산·용도·지역·필수 조건에 맞춘 후보를 추리고 실구매가를 확인한다.'),
     route('product_compatibility', r'(?:충전기|케이블|배터리|부품|렌즈|메모리|케이스)[^\n]{0,20}(?:호환|맞아|쓸\s*수)|호환\s*목록|\bcompatible\s+with\b',
           '제조사 호환 목록 · 표준 문서', '양쪽 모델번호와 규격·전력·펌웨어 조건을 맞춘다.'),
-    route('product_reviews', r'제품\s*(?:리뷰|후기)|(?:사용|실사용|내돈내산)\s*후기|\bindependent\s+reviews\b',
+    route('product_reviews', r'제품\s*(?:리뷰|후기)|(?:사용|실사용|내돈내산)\s*(?:후기|평가|리뷰|소감)|\bindependent\s+reviews\b',
           '독립 리뷰 원문 · 제조사 사양', '측정 환경·지원 여부·반복적으로 보고된 단점을 확인하고 개인 체험과 실측을 나눈다.'),
     route('ai_model_release',
           r'(?:(?<![a-z0-9])(?:gpt|gemini|claude|deepseek|qwen|kimi|minimax|muse|grok|llama|mistral|glm|zhipu|z\.ai)\b'
@@ -365,6 +365,7 @@ LOCAL_AREA_ROUTES = WEATHER_IDS | frozenset({
     'used_price', 'retail_price', 'retail_stock', 'hotel_price',
 })
 NO_SEARCH = re.compile(
+    r'(?:주어진|제공한|위의?)\s*(?:숫자|수치|조건|값|자료)(?:으?로)?만(?![가-힣])|'
     r'(?:웹\s*)?(?:검색|조회|조사)(?:은|는|을|를)?\s*(?:하지\s*마|하지\s*말|하지\s*않고|안\s*하고|없이|말고)'
     r'|외부\s*(?:도구|자료)\s*없이|\b(?:no\s+(?:web\s+)?search|without\s+(?:web\s+)?search'
     r'|(?:don.t|do\s+not)\s+(?:browse|search))\b', re.I)
@@ -384,10 +385,10 @@ DEEP_RESEARCH = re.compile(
     r'|자세히|심층|전수|빠짐없이|팀별|구단별|선수별|경기별|세트별|모든|전\s*(?:팀|구단)'
     r'|\b(?:comprehensive|in-depth|exhaustive)\b', re.I)
 COMPARISON = re.compile(
-    r'비교|순위|랭킹|가성비|최저가|(?:더|제일|가장)\s*(?:싸|저렴)|'
+    r'비교|순위|랭킹|가성비|최저가|차이|대비|에\s*비해|(?:더|제일|가장)\s*(?:비싸|좋|높|낮|빠르|나은)|(?:더|제일|가장)\s*(?:싸|저렴)|'
     r'\b(?:compare|ranking|cheapest|best value)\b', re.I)
 COMPARABLE_FACT = re.compile(
-    r'가격|단가|요금|비용|가성비|최저가|저렴|(?:더|제일|가장)\s*싸|출시|최신\s*버전|벤치마크|지능\s*지수|'
+    r'가격|단가|요금|비용|이용료|구독료|성능|처리량|속도|비싸|가성비|최저가|저렴|(?:더|제일|가장)\s*싸|출시|최신\s*버전|벤치마크|지능\s*지수|'
     r'\b(?:price|pricing|cost|benchmark|release|artificial\s+analysis|design\s+arena)\b', re.I)
 SOCIAL_RESEARCH = re.compile(
     r'트위터|엑스|레딧|커뮤니티|여론|팬(?:들)?\s*반응|댓글|게시글|'

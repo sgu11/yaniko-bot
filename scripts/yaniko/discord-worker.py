@@ -3,6 +3,7 @@
 import contextlib
 from collections import deque
 import fcntl
+import hashlib
 import http.server
 import http.client
 import json
@@ -30,7 +31,7 @@ from image_profiles import IMAGE_PROFILES, RETIRED_IMAGE_PROFILES, selected_imag
 from generated_image import validate_image, MAX_WIRE_BYTES
 from image_tasks import valid_translation_diagnostics
 from usage_ledger import aggregate_records, valid_usage_record
-from capabilities import COVERAGE_RESEARCH_HEADER, TRAVEL_RESEARCH_HEADER
+from capabilities import EXTENDED_POLICIES, RESEARCH_HEADERS, legacy_policy
 from prompt_modules import valid_post_times
 
 SOCKET_PATH = '/run/yaniko-bot-discord-worker/worker.sock'
@@ -98,7 +99,8 @@ def valid_images(value):
 
 def valid_query(payload):
     return (isinstance(payload, dict) and 'query' in payload
-            and set(payload) <= {'query', 'images', 'origin', 'image_task', 'profile', 'persona'}
+            and set(payload) <= {'query', 'images', 'origin', 'image_task', 'profile', 'persona', 'policy'}
+            and ('policy' not in payload or isinstance(payload['policy'], str) and payload['policy'] in RESEARCH_HEADERS)
             and ('persona' not in payload or payload['persona'] in DISCORD_PERSONAS)
             and ('profile' not in payload or isinstance(payload['profile'], str) and payload['profile'] in PROFILES)
             and ('image_task' not in payload or payload['image_task'] in ('translate', 'inpaint', 'variation'))
@@ -372,9 +374,13 @@ def decode_event(raw, sequence):
             decode_output(json.dumps({key: value for key, value in event.items() if key not in {'type', 'ok'}}).encode())
         elif kind == 'metrics':
             fields = {'type', 'init_ms', 'turn_ms', 'tool_calls_started', 'tool_calls_completed', 'tool_ms'}
-            if (not fields <= set(event) <= fields | {'translation_diagnostics', 'web_outcomes', 'map_outcomes', 'research_policy'}
+            if (not fields <= set(event) <= fields | {'translation_diagnostics', 'web_outcomes', 'map_outcomes', 'research_policy',
+                                                               'recovered', 'evidence_count', 'duplicate_sources'}
+                    or 'recovered' in event and type(event['recovered']) is not bool
+                    or any(type(event[k]) is not int or not 0 <= event[k] <= 4096
+                           for k in ('evidence_count', 'duplicate_sources') if k in event)
                     or 'research_policy' in event and event['research_policy'] not in (
-                        'standard', 'market', 'brief', 'quick', 'topic', 'topic_from_quick', 'coverage', 'complex')
+                        'standard', 'market', 'brief', 'quick', 'topic', 'topic_from_quick', 'coverage', 'complex', 'travel', 'comparison')
                     or 'translation_diagnostics' in event
                     and not valid_translation_diagnostics(event['translation_diagnostics'])):
                 raise ValueError()
@@ -404,16 +410,23 @@ def decode_event(raw, sequence):
         raise TurnError('invalid_worker_output') from None
 
 
-def exchange(proc, query, images, sequence, cancel, *, image_edit=False, image_task=None, profile=None, image_profile=None, persona=None, research_callback=None, usage_turn=None):
+def turn_tag(usage_turn):
+    return hashlib.sha256(usage_turn.encode('ascii')).hexdigest()[:16]
+
+
+def exchange(proc, query, images, sequence, cancel, *, image_edit=False, image_task=None, profile=None, image_profile=None, persona=None, research_callback=None, usage_turn=None, policy=None):
     """One bounded JSONL transaction, leaving the resident pipes open for the next."""
     profile_kind = analysis_profile(query)
-    coverage = query.startswith(COVERAGE_RESEARCH_HEADER)
+    requested = policy or legacy_policy(query)
+    coverage = requested in EXTENDED_POLICIES
     deadline = time.monotonic() + (270 if image_task == 'translate' else
-                                  230 if query.startswith(TRAVEL_RESEARCH_HEADER) else
+                                  230 if requested == 'travel' else
                                   200 if profile_kind == 'market' or coverage else
                                   175 if profile_kind == 'stock' else TURN_TIMEOUT)
     output = bytearray()
     frame = {'query': query, 'sequence': sequence}
+    if policy is not None:
+        frame['policy'] = policy
     if usage_turn is not None:
         frame['usage_turn'] = usage_turn
     if profile is not None:
@@ -483,7 +496,12 @@ def exchange(proc, query, images, sequence, cancel, *, image_edit=False, image_t
                             if output or pending:
                                 raise TurnError('invalid_worker_output')
                             if metrics is not None:
-                                print(json.dumps({'category': 'resident_turn', **{key: value for key, value in metrics.items() if key != 'type'}}), flush=True)
+                                print(json.dumps({'category': 'resident_turn',
+                                                  'requested_policy': requested,
+                                                  **({'turn_tag': turn_tag(usage_turn)} if usage_turn else {}),
+                                                  'outcome': 'error' if event['type'] == 'error' else
+                                                  'partial' if event.get('failed') else 'complete',
+                                                  **{key: value for key, value in metrics.items() if key != 'type'}}), flush=True)
                             return {key: value for key, value in event.items() if key != 'type'}
                     if len(output) > MAX_OUTPUT:
                         raise TurnError('output_limit')
@@ -541,7 +559,7 @@ class Resident:
         with self.slot:
             self._close()
 
-    def run(self, query, images, cancel, *, image_edit=False, image_task=None, profile=None, image_profile=None, persona=None, research_callback=None, usage_turn=None):
+    def run(self, query, images, cancel, *, image_edit=False, image_task=None, profile=None, image_profile=None, persona=None, research_callback=None, usage_turn=None, policy=None):
         if not self.slot.acquire(blocking=False):
             raise TurnError('busy', 409)
         try:
@@ -553,6 +571,7 @@ class Resident:
                 self.start()
             self.sequence += 1
             return exchange(self.proc, query, images, self.sequence, cancel, image_edit=image_edit, image_task=image_task,
+                            **({'policy': policy} if policy else {}),
                             **({'profile': profile} if profile is not None else {}),
                             **({'image_profile': image_profile} if image_profile is not None else {}),
                             **({'usage_turn': usage_turn} if usage_turn is not None else {}),
@@ -576,6 +595,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *_args):
         pass
+
+    def end_headers(self):
+        if getattr(self, 'turn_tag', None):
+            self.send_header('X-Turn-Tag', self.turn_tag)
+        super().end_headers()
 
     def send_json(self, status, result):
         body = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode()
@@ -716,7 +740,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not valid_query(payload):
                 raise ValueError()
             if (self.path == '/v1/chat' and 'image_task' in payload
-                    or self.path == '/v1/image-edit' and 'persona' in payload):
+                    or self.path == '/v1/image-edit' and ('persona' in payload or 'policy' in payload)):
                 raise ValueError()
             if self.path == '/v1/image-edit' and (len(payload.get('images') or []) != 1 or len(payload['query']) > 4000):
                 raise ValueError()
@@ -740,6 +764,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.server.accounting_context:
                 origin = accounting_origin(self.connection, payload.get('origin', 'other'))
                 accounting['usage_turn'] = turn_scope.enter_context(self.server.accounting_context(origin))
+                self.turn_tag = turn_tag(accounting['usage_turn'])
             if tts_style:
                 try:
                     result = {'ok': True, 'text': voice_tts.infer_styles(payload['query'], **accounting)}
@@ -757,6 +782,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 result = self.server.run_turn(payload['query'], payload.get('images'), self.server.cancel,
                                               profile=payload.get('profile', self.server.profile),
                                               image_profile=self.server.image_profile,
+                                              **({'policy': payload['policy']} if 'policy' in payload else {}),
                                               **({'persona': payload['persona']} if 'persona' in payload else {}),
                                               **accounting,
                                               **({'research_callback': lambda text: self.send_research_event({'type': 'research', 'text': text})}
@@ -769,7 +795,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             result = {'ok': False, 'error_category': exc.category}
             if exc.upstream_status is not None:
                 result['upstream_status'] = exc.upstream_status
-            print(json.dumps(result), flush=True)
+            print(json.dumps({**result, 'turn_tag': getattr(self, 'turn_tag', None)}), flush=True)
             if research_response:
                 with contextlib.suppress(OSError):
                     self.send_research_event({'type': 'error', **result})

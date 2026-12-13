@@ -96,6 +96,23 @@ for attachment in (image, None):
         assert events[1].get('generated_chart') == attachment
     finally:
         runner.chart_tools.end_turn()
+for attachment in (image, None):
+    runner.chart_tools.begin_turn()
+    try:
+        output = io.BytesIO()
+        turn = runner.TurnResult(output, 1, time.monotonic())
+        turn.current_request = '현재 봇 파이프라인 설명해봐'
+        turn.allow_inline_visual = True
+        with patch.object(runner.chart_tools, 'request', return_value=(
+                {'ok': True, 'image': attachment} if attachment else {'ok': False})) as render:
+            turn.finish({'final_response': '대화와 검색 경로 설명'}, 0, prefer_image_error=False)
+            render.assert_called_once_with('pele', {'source': runner.prompt_modules.PIPELINE_FLOW})
+        final = worker.decode_event(output.getvalue().splitlines()[-1], 1)
+        assert final.get('generated_chart') == attachment
+        assert final['text'].startswith('대화와 검색 경로 설명') and 'failed' not in final
+        assert ('첨부하지 못했다' in final['text']) == (attachment is None)
+    finally:
+        runner.chart_tools.end_turn()
 assert runner.chart_tools.render_inline_visual(inline + '\n\n두 번째 설명입니다.', attach=True) == (
     '먼저 입력을 확인합니다.\n\n두 번째 설명입니다.')
 assert runner.chart_tools.render_inline_visual(inline[:-3], attach=True) == '먼저 입력을 확인합니다.'

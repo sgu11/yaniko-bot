@@ -17,6 +17,12 @@ source = Path('/usr/local/libexec/yaniko-bot-discord-relay') if installed else r
 spec = importlib.util.spec_from_file_location('bench_relay', source, loader=__import__('importlib.machinery', fromlist=['SourceFileLoader']).SourceFileLoader('bench_relay', str(source)))
 relay = importlib.util.module_from_spec(spec);sys.modules[spec.name] = relay;spec.loader.exec_module(relay)
 USER, CHANNEL, GUILD, BOT = range(10000000000000001, 10000000000000005)
+UNAVAILABLE_MODELS = {
+    'claude-opus-5-5', 'claude-sonnet-5-5', 'gemini-3.8-flash', 'gpt-5.6-luna',
+    'gpt-5.6-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.1-sol-fast',
+    'grok-4.6', 'minimax-m3.1-flash',
+}
+BOT_MODELS = {'deepseek-flash', 'gpt-6.3-astra', 'muse-ember-1.1-free'}
 
 async def main():
     broker = AsyncMock(side_effect=AssertionError('benchmark must not call a model'))
@@ -48,23 +54,25 @@ async def main():
                 assert len(matches) == 1
                 mean = '—' if row['mean'] is None else f"{row['mean']:.2f}초"
                 assert matches[0].split('|')[3].strip() == mean
-            assert len(benchmark_data.DATA[option]) == (28 if option == 'bot' else 25)
-            assert all(model in text for model in ('gpt-6.1-sol', 'gpt-6.1-sol-fast', 'gpt-6-luna-fast', 'grok-4.7-build-fast', 'claude-haiku-5-5'))
-            assert all(any(line.startswith('| ' + model + ' ') for line in text.splitlines())
-                       for model in ('gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-6.2-sol-fast', 'gpt-6.2-sol-ultrafast'))
-            added = ('minimax-m3.1-flash', 'claude-sonnet-5-5', 'claude-opus-5-5')
-            assert all((model in text) == (option == 'bot') for model in added)
+            assert not (UNAVAILABLE_MODELS & set(models[1:]))
+            if option == 'bot':
+                assert len(models[1:]) == len(BOT_MODELS) and set(models[1:]) == BOT_MODELS
+                assert benchmark.BOT_TITLE in text and '48' in text
+                assert all(row['attempted'] == 48 for row in benchmark_data.DATA['bot'])
+            else:
+                assert len(models[1:]) == len(set(models[1:])) == 18
+                assert 'muse-ember-1.1-free' in models[1:]
         elif command in ('/bench gemini', '/bench\tgemini'):
             assert text.count('```') == 4
-            titles = ('일반 대화·맥락·검색', '검증 OCR 텍스트 → 번역 JSON')
+            titles = ('일반 대화·맥락·검색 v1', '검증 OCR 텍스트 → 번역 JSON')
             for option, title in zip(('bot', 'ocr'), titles):
                 block = text.split(title + '\n```\n', 1)[1].split('\n```', 1)[0]
                 models = [line.split('|')[1].strip() for line in block.splitlines() if line.startswith('|')][1:]
-                assert models == sorted((row['model'] for row in benchmark_data.DATA[option]
+                data = benchmark_data.LEGACY_GEMINI_BOT if option == 'bot' else benchmark_data.DATA[option]
+                assert models == sorted((row['model'] for row in data
                                          if row['model'].rpartition('/')[2].startswith('gemini-')),
                                         key=lambda name: (name.rpartition('/')[2].casefold(), name.casefold(), name))
-                assert set(models) == {'gemini-3.8-flash', 'google/gemini-4-neon',
-                                       'google/gemini-4-carbon', 'google/gemini-4-argon',
+                assert set(models) == {'google/gemini-4-neon', 'google/gemini-4-carbon', 'google/gemini-4-argon',
                                        'google/gemini-4-hydrogen'}
         elif command in ('/bench fast', '/bench\tfast'):
             assert text.count('```') == 6
@@ -73,12 +81,11 @@ async def main():
                 block = text.split(title + '\n```\n', 1)[1].split('\n```', 1)[0]
                 cells = [[cell.strip() for cell in line.split('|')[1:-1]]
                          for line in block.splitlines() if line.startswith('|')]
-                assert cells[0] == ['모델', '일반', 'Fast', 'Ultrafast', 'Fast 변화']
-                expected = [[r['model'], f"{r['normal']:.2f}초", f"{r['fast']:.2f}초",
-                             f'{benchmark_data.ULTRAFAST_MEANS[title]:.2f}초' if r['model'] == 'gpt-6.2-sol' else '—',
-                             f"{r['change']:+.2f}%"] for r in sorted(entries, key=lambda row: operator_cards.model_sort_key(row['model']))]
-                assert sum(row[0] == 'gpt-6.2-sol' for row in cells[1:]) == 1
-                assert cells[1:] == expected
+                assert cells[0] == ['요청 설정', '응답 등급', '완료/시도', '평균', 'p95']
+                assert [row[0] for row in cells[1:]] == ['Sol 6.2 Ultrafast', 'Sol 6.2 Fast', 'Astra 6.3 Fast']
+                assert cells[1:] == [[r['profile'], r['returned'], f"{r['completed']}/{r['attempted']}",
+                                      f"{r['mean']:.2f}초", f"{r['p95']:.2f}초"] for r in entries]
+            assert 'priority' in text and 'Fast 변화' not in text
         else:
             assert '/bench fast' in text and '/bench gemini' in text
             assert '/bench bot' in text and '/bench ocr' in text and 'gpt-6-sol' not in text
@@ -93,7 +100,7 @@ async def main():
     channel.send.assert_awaited_once()
     broker.assert_not_awaited()
     assert app.fast_active == 0 and not app.pending
-    print('PASS: help, bot, ocr, paired fast, Gemini, invalid options, busy, thread, admission and pinned Discord send boundary')
+    print('PASS: help, bot, ocr, Fast tiers, Gemini, invalid options, busy, thread, admission and pinned Discord send boundary')
 
     from io import BytesIO
     import discord
@@ -152,7 +159,7 @@ async def main():
     allow = False
     app.request_times.clear()
     await command('/bench bot', 12)
-    assert uploads[-1][0] == 'text' and '일반 대화' in uploads[-1][1]
+    assert uploads[-1][0] == 'text' and benchmark.BOT_TITLE in uploads[-1][1]
     allow = True
     app.request_times.clear()
     with patch.object(relay, 'render_card', side_effect=OSError('fixture font unavailable')):

@@ -10,7 +10,10 @@ from image_profiles import IMAGE_PROFILES, selected_image_profile
 
 MODEL = selected_image_profile()['model']
 _profile = None
-DEFAULT_RENDER_RULE = 'Japanese 2D anime cel style only: crisp lineart, perfectly flat uniform colors, hard 2-tone cel shadows. ABSOLUTELY NO grain, noise, dithering, grid/checker artifacts, microtexture, gradients, painterly blending, or unnecessary detail. If detail conflicts with cleanliness, always remove the detail.'
+ARTIFACT_RULE = (
+    'Avoid unintended grain, speckled noise, dithering, and grid or checkerboard artifacts. '
+    'Preserve intentional textures and effects requested in the prompt or style.'
+)
 ANATOMY_RULE = (
     'Keep anatomy coherent with the requested subject, pose, perspective and visual style. '
     'For ordinary human hands, use one thumb and four fingers with plausible joints, '
@@ -20,9 +23,11 @@ ANATOMY_RULE = (
     'and any anatomy explicitly requested or established by the reference.'
 )
 NEGATIVE_ANATOMY_RULE = (
-    'Avoid unintended extra, duplicated, missing or fused limbs and digits, '
-    'disconnected hands, reversed hand orientation, impossible joint bends, '
-    'and fingers melting into each other or into held objects. '
+    'Avoid unintended extra, duplicated, missing, fused or disconnected limbs and digits. '
+    'Avoid reversed hands and anatomically impossible joint orientation or bending, '
+    'including backward-bending elbows, knees and finger joints. '
+    'Do not draw six or more digits, counting the thumb, on an ordinary human hand. '
+    'Avoid fingers melting into each other or into held objects. '
     'Do not add people, limbs or hands to a scene that does not call for them.'
 )
 EDIT_ANATOMY_SCOPE = (
@@ -161,10 +166,15 @@ def provider_prompt(args, *, editing=False):
         prompt = prompt + '\n\n' + WHALECHAN_IDENTITY_BLOCK
         if 'render_style' not in args:
             prompt = prompt + '\n\n' + WHALECHAN_STYLE_BLOCK + '\n\n' + WHALECHAN_COSTUME_BLOCK
-    return json.dumps({'prompt': prompt,
-                       'render_rule': args.get('render_style', EDIT_RENDER_RULE if editing else DEFAULT_RENDER_RULE),
-                       'anatomy_rule': ANATOMY_RULE + (EDIT_ANATOMY_SCOPE if editing else ''),
-                       'negative_rule': NEGATIVE_ANATOMY_RULE}, ensure_ascii=False)
+    instructions = {'prompt': prompt}
+    render_rule = args.get('render_style', EDIT_RENDER_RULE if editing else None)
+    if render_rule is not None:
+        instructions['render_rule'] = render_rule
+    if not editing:
+        instructions['artifact_rule'] = ARTIFACT_RULE
+    instructions['anatomy_rule'] = ANATOMY_RULE + (EDIT_ANATOMY_SCOPE if editing else '')
+    instructions['negative_rule'] = NEGATIVE_ANATOMY_RULE
+    return json.dumps(instructions, ensure_ascii=False)
 
 
 def validate_image(value):

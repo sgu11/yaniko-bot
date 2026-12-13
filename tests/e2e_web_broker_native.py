@@ -36,6 +36,8 @@ class Context:
 
 
 observed = []
+official = {'url': 'https://docs.python.org/3/library/asyncio-task.html', 'title': 'TaskGroup',
+            'description': 'Python standard library', 'position': 1, 'engines': ['deepseek']}
 extract_barrier = threading.Barrier(5, timeout=5)
 release_slow_extract = threading.Event()
 
@@ -53,11 +55,19 @@ class Handler(BaseHTTPRequestHandler):
             text = ("You've hit Exa's free MCP rate limit." if quota else
                     'Title: Official\nURL: https://example.com/\nHighlights:\nverified')
             result = {'jsonrpc': '2.0', 'id': 1, 'result': {'content': [{'type': 'text', 'text': text}]}}
+        elif self.path.endswith('/search-supplement'):
+            assert 0 < value['timeout_ms'] <= 2000
+            if value['query'] in ('fallback', 'quota'):
+                result = {'success': False, 'error_category': 'upstream_timeout'}
+            else:
+                assert value['reason'] == ('source_gap' if 'site:' in value['query'] else 'no_results')
+                result = {'success': True, 'data': {'web': [official, dict(official, url=official['url'] + '#task-groups')]}}
         elif self.path.endswith('/search'):
             query = value['query']
+            empty = query in ('empty', 'x' * 129)
             result = {'success': False, 'error_category': 'upstream_timeout'} if query in ('fallback', 'quota') else {
-                'success': True, 'data': {'web': [] if query == 'empty' else [{'url': 'https://example.com/', 'title': '한국어', 'description': '공식', 'position': 1, 'engines': ['naver']}]},
-                'metadata': {'backend': 'searxng', 'outcome': 'no_results' if query == 'empty' else 'results'}}
+                'success': True, 'data': {'web': [] if empty else [{'url': 'https://example.com/', 'title': '한국어', 'description': '공식', 'position': 1, 'engines': ['naver']}]},
+                'metadata': {'backend': 'searxng', 'outcome': 'no_results' if empty else 'results'}}
         else:
             url = value['url']
             if '/parallel-' in url:
@@ -95,12 +105,23 @@ try:
     assert result['success'] and result['data']['web'][0]['title'] == '한국어'
     before = len(observed)
     result = provider.search('empty')
+    assert result['success'] and result['data']['web'] == [official]
+    assert result['metadata']['backend'] == 'deepseek' and result['metadata']['supplement_reason'] == 'no_results'
+    assert observed[before:] == ['/v1/web/search', '/v1/web/search-supplement']
+    before = len(observed)
+    result = provider.search('x' * 129)
     assert result['success'] and not result['data']['web'] and observed[before:] == ['/v1/web/search']
+    result = provider.search('TaskGroup site:docs.python.org')
+    assert [row['engines'] for row in result['data']['web']] == [['deepseek'], ['naver']]
+    assert result['metadata']['supplement_reason'] == 'source_gap'
+    before = len(observed)
+    assert provider.search('example site:example.com')['success']
+    assert observed[before:] == ['/v1/web/search']
     result = provider.search('fallback')
     assert result['success'] and result['metadata']['backend'] == 'exa' and result['data']['web'][0]['url'] == 'https://example.com/'
     before = len(observed)
     result = provider.search_brief('fallback', timeout=1)
-    assert result['error_category'] == 'upstream_timeout' and observed[before:] == ['/v1/web/search']
+    assert result['error_category'] == 'upstream_timeout' and observed[before:] == ['/v1/web/search', '/v1/web/search-supplement']
     result = provider.search('quota')
     assert not result['success'] and result['error_category'] == 'exa_rate_limited'
     result = provider.extract(['https://example.com/'])
@@ -195,6 +216,43 @@ try:
     assert len(observed) == before
     assert provider.search('later turn')['success']
     assert provider.extract(['https://example.com/page'])[0]['content']
+    provider.set_topic_research(True, review=True)
+    original_request = web.request
+    reviewed = []
+    def reviewed_request(operation, payload, *, timeout):
+        reviewed.append(payload.get('review'))
+        result = original_request(operation, payload, timeout=timeout)
+        if payload.get('prefetch'):
+            assert payload == {'query': 'Python TaskGroup 공식', 'limit': 3, 'prefetch': True}
+            result['metadata'].update(searches=2, review={'reads': 1})
+        if payload.get('review'):
+            result['metadata']['review'] = {'reads': 1, 'judged': True, 'gap': False, 'supplemented': False}
+            result['data']['web'][0]['source_excerpt'] = '판정된 발췌'
+        return result
+    try:
+        web.request = reviewed_request
+        assert provider.search('전기요금')['data']['web'][0]['source_excerpt'] == '판정된 발췌'
+        assert provider.search('another')['success']
+        assert reviewed == [True, None]
+        provider.set_topic_research(True, review=True, assist_reads=True)
+        assert not provider.prefetch('내 이메일 hello@example.com')
+        assert provider.prefetch('Python TaskGroup 공식 검색해줘')['success']
+        assert not provider.prefetch('Python TaskGroup 공식')
+        assert provider._topic_remaining['search'] == web.TOPIC_LOOKUP_COUNTS['search'] - 2
+        assert provider._topic_remaining['extract'] == web.TOPIC_LOOKUP_COUNTS['extract'] - 1
+    finally:
+        web.request = original_request
+    provider.set_topic_research(True, assist_reads=True)
+    before = len(observed)
+    assisted = provider.search('TaskGroup site:docs.python.org')['data']['web']
+    assert len(assisted) == 2 and all(row.get('source_excerpt') == '일반용 전력' for row in assisted)
+    assert observed[before:].count('/v1/web/extract') == 2
+    assert provider._topic_remaining['extract'] == web.TOPIC_LOOKUP_COUNTS['extract'] - 2
+    assert 'source_excerpt' not in provider.search('another')['data']['web'][0]
+    assert provider.extract([assisted[0]['url']])[0]['content']
+    assert observed[before:].count('/v1/web/extract') == 3
+    provider.set_topic_research(True)
+    assert 'source_excerpt' not in provider.search('another')['data']['web'][0]
     provider.set_topic_research(True, quick=True)
     before = len(observed)
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -244,15 +302,27 @@ try:
     provider.set_topic_research(True)
     assert all(provider.search(f'next ordinary query {index}')['success'] for index in range(8))
     assert provider.search('ordinary limit')['error_category'] == 'topic_research_limit'
+    before = len(observed)
+    assert provider.search('next ordinary query 0')['success']
+    url = 'https://example.com/turn-cache'
+    pages = provider.extract([url, url])
+    assert pages[0]['content'] and pages[1] == pages[0]
+    pages[0]['content'] = ''
+    assert provider.extract([url])[0]['content']
+    assert len(observed) == before + 1
+    provider.set_topic_research(True)
+    assert provider.search('next ordinary query 0')['success']
+    assert provider.extract([url])[0]['content']
+    assert len(observed) == before + 3
     provider.set_topic_research(False)
     print(json.dumps({'passed': True, 'provider': provider.name,
-          'contracts': ['primary_search', 'primary_fetch', 'normal_empty_no_fallback', 'exa_fallback',
+          'contracts': ['primary_search', 'primary_fetch', 'deepseek_empty_and_site_gap', 'exa_fallback',
                         'quota_without_iserror', 'extract_quota_rejected', 'binary_fallback_once', 'private_url_no_fallback',
                         'native_long_content', 'native_truncation_disclosed',
                         'five_parallel_extractions_with_ordered_partial_result',
                         'slow_page_omitted_without_delaying_ready_page',
                         'concurrent_topic_limit', 'topic_deadline', 'topic_budget_reset',
-                        'quick_search_parallel_source_excerpt_and_limit']}))
+                        'assisted_reads_budget_and_full_extract', 'quick_search_parallel_source_excerpt_and_limit']}))
 finally:
     server.shutdown()
     server.server_close()

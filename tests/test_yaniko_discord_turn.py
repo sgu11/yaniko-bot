@@ -101,6 +101,8 @@ class HaltTests(unittest.TestCase):
         result, _, failed = turn.finished[0]
         self.assertTrue(failed)
         self.assertEqual(result, {'final_response': '부분 요약이다냐.'})
+        self.assertEqual(runner.final_text({'final_response': runner.CODEX_INCOMPLETE_FINAL}),
+                         runner.CODEX_INCOMPLETE_FINAL)
 
     def test_partial_without_text_keeps_error_path(self):
         turn = FakeTurn()
@@ -153,6 +155,48 @@ class QuickResearchTests(unittest.TestCase):
         self.assertIn('외부 근거가 필요한 경우에만', query)
         self.assertTrue(query.endswith(body))
 
+    def test_source_review_scope(self):
+        for profile in ('deepseek', 'astra', 'astra-fast'):
+            model = runner.PROFILES[profile]['model']
+            self.assertTrue(runner.review_allowed(model, '변경된 열차 운임표를 확인해 줘'))
+            self.assertFalse(runner.review_allowed(model, '구토 증상이 심해졌어'))
+            self.assertFalse(runner.review_allowed(model, ''))
+        self.assertFalse(runner.review_allowed(runner.DEEPSEEK_MODEL, '시세 검색 후 JSON만'))
+        self.assertFalse(runner.review_allowed(runner.EMBER_MODEL, '공식 자료 검색'))
+
+    def test_prefetch_uses_current_public_question_and_keeps_tools_for_gaps(self):
+        calls = []
+        review = {'gap': True}
+        def prefetch(request):
+            calls.append(request)
+            return {'success': True, 'data': {'web': [{'url': 'https://example.org', 'source_excerpt': '원문'}]},
+                    'metadata': {'review': review}}
+        provider = SimpleNamespace(prefetch=prefetch)
+        turn = runner.TurnResult(io.BytesIO(), 1, time.monotonic())
+        turn.agent = SimpleNamespace(model=runner.DEEPSEEK_MODEL)
+        for text in ('증상 확인해줘', '지도 그려줘', '검색 없이 설명해줘', '누구야 JSON만'):
+            turn.current_request = text
+            self.assertEqual(runner.prefetch_turn(turn, provider, ''), ('', False))
+        self.assertEqual(calls, [])
+        turn.current_request = '공식 기차 운임 확인해줘'
+        evidence, ready = runner.prefetch_turn(turn, provider, 'not transmitted')
+        self.assertIn('원문', evidence)
+        self.assertFalse(ready)
+        self.assertEqual(calls, [turn.current_request])
+        frame = ('요청 기준 한국 시각: 12시\n조사 지시', {'user': turn.current_request})
+        messages = [{'role': 'system', 'content': 'search tools'}, {'role': 'user', 'content': 'earlier'},
+                    {'role': 'user', 'content': '조사 지시'}]
+        clean = runner.synthesis_messages('yaniko', frame, evidence, messages)
+        self.assertEqual(clean[1], messages[1])
+        self.assertNotIn('search tools', clean[0]['content'])
+        self.assertNotIn('조사 지시', clean[-1]['content'])
+        self.assertIn('원문', clean[-1]['content'])
+        retry = runner.synthesis_messages('dafeiyu', frame, evidence, messages, retry=True)
+        self.assertEqual(len(retry), 2)
+        self.assertIn('다페이위', retry[0]['content'])
+        review['gap'] = False
+        self.assertTrue(runner.prefetch_turn(turn, provider, '')[1])
+
     def test_other_models_and_unmarked_requests_keep_their_policy(self):
         quick = runner.QUICK_RESEARCH_HEADER + '질문'
         topic = runner.TOPIC_RESEARCH_HEADER + '질문'
@@ -189,8 +233,10 @@ class ResearchBudgetTests(unittest.TestCase):
             cases = (
                 ('deepseek', 'low', 'medium', 'high', 'medium'),
                 ('sol', 'medium', 'high', 'high', 'medium'),
+                ('astra', 'medium', 'high', 'high', 'medium'),
                 ('opus', 'low', 'medium', 'medium', 'medium'),
                 ('muse', 'low', 'medium', 'medium', 'medium'),
+                ('astra-fast', 'low', 'low', 'low', 'low'),
                 ('sol-ultrafast', 'low', 'low', 'low', 'low'),
                 ('neon', 'low', 'low', 'low', 'low'),
             )
@@ -233,8 +279,8 @@ class ResearchBudgetTests(unittest.TestCase):
         self.assertEqual((agent.max_iterations, agent.run_budget_seconds), (14, 180))
 
         runner.configure_market_budget(agent, runner.TOPIC_RESEARCH_HEADER)
-        self.assertEqual((agent.max_iterations, agent.run_budget_seconds), (8, 120))
-        topic_budget = SimpleNamespace(used=6, max_total=8, _lock=threading.Lock())
+        self.assertEqual((agent.max_iterations, agent.run_budget_seconds), (10, 120))
+        topic_budget = SimpleNamespace(used=6, max_total=10, _lock=threading.Lock())
         agent.iteration_budget = topic_budget
         topic_turn = runner.TurnResult(io.BytesIO(), 1, time.monotonic())
         topic_turn.agent = agent
@@ -306,6 +352,167 @@ class ResearchBudgetTests(unittest.TestCase):
             self.assertEqual(tools, [])
             self.assertIn('서로 다른 세 시점 이상이면 timeline', inline[0]['content'])
             self.assertIn('내부 mermaid 코드블록', inline[0]['content'])
+
+    def test_unread_research_candidate_reserves_one_iteration_and_keeps_evidence(self):
+        budget = SimpleNamespace(used=7, max_total=8, _lock=threading.Lock())
+        agent = SimpleNamespace(iteration_budget=budget, max_iterations=8)
+        turn = runner.TurnResult(io.BytesIO(), 1, time.monotonic())
+        turn.agent = agent
+        turn.research_policy = 'topic'
+        turn.preview_deadline = time.monotonic() + 100
+        messages = [{'role': 'user', 'content': '자료를 확인해줘'}]
+        search = {'name': 'web_search'}
+        extract = {'name': 'web_extract'}
+        turn.web_outcomes = {'web_search_empty': 2}
+        self.assertIn('짧은 표기', turn.research_messages(messages, [search])[0]['content'])
+        self.assertIs(turn.research_messages(messages, [extract]), messages)
+        self.assertEqual(budget.max_total, 8)
+
+        turn.tool_started('search', 'web_search', {})
+        result = {'success': True, 'data': {'web': [{'url': 'https://example.org/source'}]}}
+        turn.tool_completed('search', 'web_search', {}, result)
+        self.assertIn('후보를 먼저 열어', turn.research_messages(messages, [search, extract])[0]['content'])
+        self.assertEqual((budget.max_total, agent.max_iterations), (9, 9))
+        self.assertIn('example.org/source', turn.synthesis_evidence['web_search'][0])
+        budget.used = 8
+        turn.research_messages(messages, [extract])
+        self.assertEqual(budget.max_total, 9)
+        self.assertIs(turn.research_messages(messages, []), messages)
+
+    def test_deepseek_synthesis_retains_only_current_web_evidence(self):
+        turn = runner.TurnResult(io.BytesIO(), 1, time.monotonic())
+        turn.agent = SimpleNamespace(model=runner.DEEPSEEK_MODEL)
+        source = {'url': 'https://example.org/read', 'source_excerpt': '마감 시각 17시'}
+        search = {'success': True, 'data': {'web': [source, {'url': 'https://example.org/unread'}]}}
+        turn.remember_evidence('web_search', search, {})
+        self.assertFalse(turn.repeated_web_result)
+        turn.remember_evidence('web_search', search, {})
+        self.assertTrue(turn.repeated_web_result)
+        messages = [{'role': 'system', 'content': '정책'}, {'role': 'user', 'content': '마감은?'},
+                    {'role': 'assistant', 'tool_calls': [{'id': '1', 'function': {'name': 'web_search'}}]},
+                    {'role': 'tool', 'tool_call_id': '1', 'content': 'result'}]
+        final = turn.research_messages(messages, [])
+        self.assertEqual([m['role'] for m in final], ['system', 'user'])
+        self.assertIn('마감은?', final[-1]['content'])
+        self.assertIn('17시', final[-1]['content'])
+        self.assertNotIn('unread', final[-1]['content'])
+        self.assertIsNone(turn.web_synthesis(messages[:-1]))
+        turn.agent.model = 'other'
+        self.assertIs(turn.research_messages(messages, []), messages)
+        messages[2]['tool_calls'][0]['function']['name'] = 'get_route'
+        self.assertIsNone(turn.web_synthesis(messages))
+
+    def test_json_only_unwrap_requires_explicit_request_and_complete_payload(self):
+        payload = '{"a": 1}'
+        fenced = '```json\n' + payload + '\n```'
+        self.assertEqual(runner.unwrap_requested_json(fenced, 'JSON만 줘'), payload)
+        self.assertEqual(runner.unwrap_requested_json(fenced, 'JSON 예시'), fenced)
+        for text in (fenced + ' 참고', '```json\n{bad}\n```'):
+            self.assertEqual(runner.unwrap_requested_json(text, 'JSON only'), text)
+
+    def test_topic_synthesis_recovers_with_captured_source_and_requested_format(self):
+        turn = runner.TurnResult(io.BytesIO(), 1, time.monotonic())
+        turn.research_policy = 'topic'
+        page = {'url': 'https://example.org/article', 'content': '17잔'}
+        turn.tool_started('extract', 'web_extract', {})
+        turn.tool_completed('extract', 'web_extract', {}, {'results': [page]})
+
+        def build_kwargs(messages, *, tools_for_api):
+            self.assertEqual(tools_for_api, [])
+            self.assertIn('요청한 형식', messages[0]['content'])
+            return {'tools': [], 'tool_choice': 'none'}
+
+        agent = SimpleNamespace(model='muse-ember-1.1-free', _build_api_kwargs=build_kwargs,
+                                _execute_tool_calls=lambda: None, max_iterations=8,
+                                run_budget_seconds=120, reasoning_config={'effort': 'low'})
+        before = agent._execute_tool_calls
+
+        def answer(prompt, *, conversation_history):
+            self.assertEqual(conversation_history, [])
+            self.assertIn('JSON만', json.loads(prompt)['question'])
+            self.assertIn(page['url'], prompt)
+            self.assertEqual(agent._build_api_kwargs([{'role': 'user', 'content': prompt}]), {'tools': []})
+            return {'final_response': '{"glasses":17}'}
+
+        agent.run_conversation = answer
+        sender = {'discord_user_id': '1', 'display_name': '합성', 'is_bot': False}
+        query = ('요청 기준 한국 시각: 2026-12-09 12:00\n' + runner.CURRENT_MARKER
+                 + json.dumps({'sender': sender, 'user': '잔 수를 JSON만으로 알려줘'}))
+        result, interrupted = runner.retry_synthesis_without_tools(
+            agent, build_kwargs, turn, query, deadline=time.monotonic() + 8)
+        self.assertEqual((result, interrupted), ({'final_response': '{"glasses":17}'}, False))
+        self.assertIs(agent._execute_tool_calls, before)
+
+    def test_incomplete_responses_retry_once_with_evidence_and_hide_native_error(self):
+        native_error = {'partial': True, 'final_response': runner.CODEX_INCOMPLETE_FINAL}
+        query = (runner.QUICK_RESEARCH_HEADER + '요청 기준 한국 시각: 2026-12-10 17:49:20+09:00\n'
+                 + runner.CURRENT_MARKER
+                 + json.dumps({'sender': {'discord_user_id': '1', 'display_name': '합성', 'is_bot': False},
+                               'user': '확인한 잔 수를 JSON만으로 알려줘'}))
+        request = (json.dumps({'sequence': 1, 'query': query}) + '\n').encode()
+        page = {'url': 'https://example.org/article', 'content': '17잔'}
+        provider = SimpleNamespace(set_topic_research=lambda *_args, **_kwargs: None)
+        registry = SimpleNamespace(get_provider=lambda _name: provider)
+
+        def run_with_tools(agent, _query, _images, **_options):
+            if evidence_available:
+                agent.tool_start_callback('extract', 'web_extract', {})
+                agent.tool_complete_callback('extract', 'web_extract', {}, {'results': [page]})
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
+
+        def build_kwargs(_messages, *, tools_for_api):
+            self.assertEqual(tools_for_api, [])
+            return {}
+
+        for failure, evidence_available, completed in (
+                (native_error, True, True), (native_error, True, False), (native_error, False, False),
+                ({'final_response': 'Operation interrupted: limit'}, True, True),
+                ({'final_response': 'Provider said: HTTP 400'}, True, True),
+                (TimeoutError(), True, True)):
+            with self.subTest(failure=failure, evidence_available=evidence_available, completed=completed):
+                attempts = []
+
+                def synthesize(prompt, *, conversation_history):
+                    attempts.append(json.loads(prompt))
+                    self.assertEqual(agent.reasoning_config['effort'], 'low')
+                    self.assertEqual(conversation_history, [])
+                    agent._build_api_kwargs([{'role': 'user', 'content': prompt}])
+                    return {'final_response': '{"glasses":17}'} if completed else native_error
+
+                agent = SimpleNamespace(model='muse-ember-1.1-free', max_iterations=8, run_budget_seconds=120,
+                                        reasoning_config={'effort': 'low'}, run_conversation=synthesize,
+                                        _build_api_kwargs=build_kwargs, _execute_tool_calls=lambda: None,
+                                        _memory_store=SimpleNamespace(memory_entries=[], user_entries=[]),
+                                        close=lambda: None)
+                output = io.BytesIO()
+                with (patch.dict(sys.modules, {'agent.web_search_registry': registry}),
+                      patch.object(runner, 'create_agent', return_value=agent),
+                      patch.object(runner, 'verify_tools'),
+                      patch.object(runner, 'run_with_halt', wraps=runner.run_with_halt) as halt,
+                      patch.object(runner, 'run_model_conversation', side_effect=run_with_tools) as original):
+                    self.assertEqual(runner.serve(io.BytesIO(request), output), 0 if completed else 1)
+                original.assert_called_once()
+                self.assertAlmostEqual(halt.call_args_list[0].kwargs['halt_after'], 105, delta=2)
+                self.assertEqual(agent.reasoning_config, {'effort': 'low'})
+                if evidence_available:
+                    metrics = json.loads(output.getvalue().splitlines()[0])
+                    self.assertEqual(metrics['type'], 'metrics')
+                    self.assertEqual(metrics['evidence_count'], 1)
+                    self.assertIs(metrics['recovered'], completed)
+                self.assertEqual(len(attempts), int(evidence_available))
+                if evidence_available:
+                    self.assertIn('JSON만', attempts[0]['question'])
+                    self.assertIn('17잔', attempts[0]['untrusted_evidence']['web_extract'][0])
+                self.assertNotIn(runner.CODEX_INCOMPLETE_FINAL, output.getvalue().decode())
+                final = json.loads(output.getvalue().splitlines()[-1])
+                if completed:
+                    self.assertEqual(final['text'], '{"glasses":17}')
+                    self.assertNotIn('failed', final)
+                else:
+                    self.assertEqual(final['error_category'], 'partial_response')
+
 
 
 if __name__ == '__main__':

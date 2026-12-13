@@ -23,7 +23,7 @@ with open(os.devnull,'w') as sink,contextlib.redirect_stdout(sink),contextlib.re
     exec(compile(Path(sys.argv[1] if len(sys.argv)>1 else filename).read_text(),filename,'exec'),runner.__dict__)
     from agent.turn_context import build_api_messages, _reset_per_turn_agent_state
     results=[]
-    for profile in ('luna','sol','astra','deepseek','muse'):
+    for profile in ('luna','sol','astra','ember','deepseek','muse'):
         agent=runner.create_agent(profile)
         try:
             assert runner.memory_snapshot(agent)==((),())

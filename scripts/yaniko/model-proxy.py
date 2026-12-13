@@ -6,11 +6,13 @@ import base64
 import http.server
 import ipaddress
 import grp
+import hashlib
 import json
 import uuid
 import statistics
 import os
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 import socket
 import socketserver
@@ -40,7 +42,7 @@ from usage_ledger import read_ledger, valid_usage_record
 from cpa_x_search import provider_request as x_research_request, project_result as x_research_result
 from cpa_x_search import SEARCH_TIMEOUT as X_RESEARCH_TIMEOUT
 
-from model_profiles import (CPA_HOST, IMAGE_TRANSLATION_PROFILES, LITELLM_CREDENTIAL,
+from model_profiles import (CPA_HOST, IMAGE_TRANSLATION_PROFILES, LITELLM_CREDENTIAL, LITELLM_HOST,
                             PROFILES, selected_profile)
 IMAGE_TEXT_MODELS = frozenset(PROFILES[name]['model'] for name in IMAGE_TRANSLATION_PROFILES)
 PROFILE = selected_profile()
@@ -73,6 +75,10 @@ B64_PATTERN = re.compile(r"[A-Za-z0-9+/=]*\Z")
 USAGE_TURN_PREFIX = b'HERMES-TURN '
 USAGE_TURN_TTL = 300
 MAX_USAGE_TURNS = 64
+RESPONSES_TERMINAL = ('response.completed', 'response.incomplete', 'response.failed',
+                      'response.cancelled', 'error')
+RESPONSES_STATUS = ('completed', 'incomplete', 'failed', 'cancelled')
+RESPONSES_INCOMPLETE_REASONS = ('max_output_tokens', 'length', 'content_filter')
 
 
 class UsageStream:
@@ -82,6 +88,7 @@ class UsageStream:
         self.failed = False
         self.mode = None
         self.messages_usage = {}
+        self.responses_terminal = {}
 
     def accept(self, raw):
         raw = raw.strip()
@@ -104,6 +111,34 @@ class UsageStream:
             found = parse_usage(value)
             if found is not None:
                 self.usage = found
+            if isinstance(response, dict):
+                self.accept_responses_terminal(value.get('type'), response, found)
+
+    def accept_responses_terminal(self, event, response, usage):
+        status = response.get('status')
+        status = status.strip().lower() if isinstance(status, str) else None
+        if event not in RESPONSES_TERMINAL and not (event is None and status in RESPONSES_STATUS):
+            return
+        details = response.get('incomplete_details')
+        reason = details.get('reason') if isinstance(details, dict) else None
+        self.responses_terminal = {
+            'terminal_event': event or 'json',
+            'terminal_status': status if status in RESPONSES_STATUS else 'unknown',
+        }
+        if reason is not None:
+            reason = reason.strip().lower() if isinstance(reason, str) else None
+            self.responses_terminal['incomplete_reason'] = (
+                reason if reason in RESPONSES_INCOMPLETE_REASONS else 'other')
+        cap = response.get('max_output_tokens')
+        if type(cap) is int and 0 < cap <= USAGE_MAX_TOKENS:
+            self.responses_terminal['reported_output_cap'] = cap
+        if usage is not None:
+            self.responses_terminal.update(input_tokens=usage['input'], output_tokens=usage['output'])
+            reported = response.get('usage')
+            detail = reported.get('output_tokens_details') if isinstance(reported, dict) else None
+            count = detail.get('reasoning_tokens') if isinstance(detail, dict) else None
+            if type(count) is int and 0 <= count <= usage['output']:
+                self.responses_terminal['reasoning_tokens'] = count
 
     def feed(self, chunk):
         self.pending.extend(chunk)
@@ -123,6 +158,27 @@ class UsageStream:
     def finish(self):
         self.accept(self.pending)
         self.pending.clear()
+
+
+def log_responses_attempt(tracker, payload, primary, route, attempt, status, turn_id, problem):
+    reasoning = payload.get('reasoning')
+    effort = reasoning.get('effort') if isinstance(reasoning, dict) else None
+    event = {
+        'category': 'model_responses_attempt',
+        'requested_profile': primary['name'],
+        'attempt_profile': route['name'],
+        'upstream_model': payload['model'],
+        'attempt': attempt + 1,
+        'upstream_status': status,
+        'output_cap': payload['max_output_tokens'],
+        'reasoning_effort': (effort if effort in ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+                             else 'omitted' if reasoning is None else 'other'),
+        'disposition': ('rejected' if attempt else 'fallback') if problem else 'returned',
+        **(tracker.responses_terminal or {'terminal_event': 'missing'}),
+    }
+    if turn_id is not None:
+        event['turn_tag'] = hashlib.sha256(turn_id.encode('ascii')).hexdigest()[:16]
+    print(json.dumps(event, separators=(',', ':')), flush=True)
 
 
 def finish_token_usage(server, tracker, call_id, origin, turn_id, status, *, model=None):
@@ -257,7 +313,7 @@ def record_usage(directory, model, usage, origin="other", *, call_id=None, turn_
             return False
         if origin not in ("discord", "other", "lab-image"):
             origin = "other"
-        image = (model in {p['model'] for p in IMAGE_PROFILES.values()} and isinstance(usage, dict)
+        image = (model in {p['model'] for p in IMAGE_PROFILES.values()}
                  and usage.get('kind') == 'image_generation')
         fields = {'input', 'cached', 'output'}
         if model == generated_video.MODEL:
@@ -266,10 +322,7 @@ def record_usage(directory, model, usage, origin="other", *, call_id=None, turn_
                 return False
         if image:
             fields |= {'kind', 'images', 'quality', 'resolution'}
-            if (origin not in ('lab-image', 'discord', 'other') or type(usage.get('images')) is not int
-                    or usage['images'] != 1 or usage.get('quality') != 'low'
-                    or usage.get('resolution') != '1k'
-                    or any(usage.get(k) != 0 for k in ('input', 'cached', 'output'))):
+            if valid_usage_record({'ts': 0, 'model': model, **usage}) is None:
                 return False
         if (not directory or not isinstance(model, str) or not model
                 or not isinstance(usage, dict)
@@ -318,7 +371,7 @@ MAP_SUCCESS = {'/v1/chart/geocode': 'map_geocode_ok', '/v1/chart/route': 'map_ro
 
 def safe_diagnostic(category, status=None, *, chart_observations=None, chart_span_days=None,
                     statistics_observations=None, statistics_cache_hit=None, statistics_error=None,
-                    web_error=None, map_error=None):
+                    web_error=None, map_error=None, web_reason=None, web_count=None, web_ms=None):
     if category not in {'upstream_http', 'upstream_protocol', 'upstream_unavailable',
                         'request_rejected', 'request_rejected_unsupported_model',
                         'request_rejected_protocol_mismatch', 'request_rejected_remote_capability',
@@ -339,6 +392,7 @@ def safe_diagnostic(category, status=None, *, chart_observations=None, chart_spa
                         'x_research_sources_unverified', 'x_research_completed',
                         'model_fallback', 'image_fallback',
                         'web_search_ok', 'web_search_failed', 'web_extract_ok', 'web_extract_failed',
+                        'web_supplement_ok', 'web_supplement_failed',
                         'chart_history_ok', 'chart_render_ok', 'chart_tool_failed',
                         'pele_render_ok', 'table_render_ok', 'visualization_failed',
                         'map_geocode_ok', 'map_route_ok', 'map_render_ok', 'map_tool_failed',
@@ -360,12 +414,20 @@ def safe_diagnostic(category, status=None, *, chart_observations=None, chart_spa
     if (category == 'statistics_failed' and isinstance(statistics_error, str)
             and statistics_error in STATISTICS_FAILURE_REASONS):
         result['error_category'] = statistics_error
-    if (category in ('web_search_failed', 'web_extract_failed') and isinstance(web_error, str) and web_error in {
+    if (category in ('web_search_failed', 'web_extract_failed', 'web_supplement_failed')
+            and isinstance(web_error, str) and web_error in {
             'invalid_request', 'url_not_public', 'busy', 'hourly_limit', 'upstream_http',
             'upstream_timeout', 'upstream_unavailable', 'invalid_response', 'response_limit',
             'engines_unavailable', 'extract_failed', 'source_http', 'binary_content', 'unreadable_content',
-            'empty_content', 'source_error_page'}):
+            'empty_content', 'source_error_page', 'turn_limit'}):
         result['error_category'] = web_error
+    if category in ('web_supplement_ok', 'web_supplement_failed'):
+        if web_reason in web_broker.SUPPLEMENT_REASONS:
+            result['reason'] = web_reason
+        if type(web_count) is int and 0 <= web_count <= 5:
+            result['result_count'] = web_count
+        if type(web_ms) is int and web_ms >= 0:
+            result['duration_ms'] = web_ms
     if category == 'map_tool_failed' and isinstance(map_error, str) and map_error in MAP_FAILURE_REASONS:
         result['error_category'] = map_error
     print(json.dumps(result), flush=True)
@@ -658,7 +720,7 @@ def upstream_headers(incoming, credential, profile=None):
     if (profile or PROFILE).get('api_mode') == 'anthropic_messages':
         return {'x-api-key': credential, 'anthropic-version': '2023-06-01',
                 'Content-Type': 'application/json', 'User-Agent': 'yaniko-bot/2026.9.11'}
-    if (profile or PROFILE)['name'] in ('muse', 'mimo'):
+    if (profile or PROFILE).get('provider') == 'opencode-go':
         headers = {"Authorization": "Bearer " + credential, "Content-Type": "application/json"}
         for name in ("User-Agent", "x-opencode-session"):
             value = incoming.get(name)
@@ -837,6 +899,160 @@ def buffer_response(conn, response, limit, deadline):
         raw.extend(chunk)
         if len(raw) > limit: raise ValueError('upstream body limit')
     return BufferedResponse(response.status, response.getheader('Content-Type', ''), bytes(raw))
+
+
+def research_call(server, turn_id, payload, *, planner=False):
+    """Meter both bounded helper calls independently of final answer generation."""
+    if not server.reserve_call():
+        return None
+    timeout = web_broker.PLANNER_TIMEOUT if planner else web_broker.JEV_TIMEOUT
+    path = '/v1/chat/completions' if planner else '/v1/systemone'
+    deadline = time.monotonic() + timeout
+    conn = http.client.HTTPSConnection(LITELLM_HOST, timeout=timeout)
+    result = None
+    try:
+        conn.request('POST', path, json.dumps(payload).encode(),
+                     {'Authorization': 'Bearer ' + server.litellm_credential, 'Content-Type': 'application/json'})
+        response = conn.getresponse()
+        if response.status == 200:
+            data = json.loads(buffer_response(conn, response, 32768, deadline).raw)
+            if isinstance(data, dict) and (data.get('model') == payload['model']
+                                          or not planner and data.get('model') == 'jev-1.14'):
+                result = data
+    except (OSError, ValueError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+    if server.ledger_dir is not None:
+        origin, active = server.usage_context(turn_id)
+        usage = parse_usage(result)
+        model = PROFILES['deepseek']['usage_model'] if planner else payload['model']
+        if not record_usage(server.ledger_dir, model,
+                            usage or {'input': 0, 'cached': 0, 'output': 0}, origin,
+                            turn_id=active, evidence='reported' if usage else 'unknown'):
+            safe_diagnostic('usage_write_failed')
+    return result
+
+
+def prefetch_search(server, turn_id, request):
+    seed = request['query']
+    primary = {}
+
+    def plan(query):
+        data = research_call(server, turn_id, web_broker.planner_payload(query), planner=True)
+        return web_broker.planned_queries(data, query)
+
+    def lookup(query):
+        args = {'query': query, 'limit': request['limit']}
+        if query == seed:
+            primary.update(web_broker.broker('search', args))
+            return primary.get('data', {}).get('web', [])
+        slot = server.web_slots['search']
+        if not slot.acquire(blocking=False):
+            return []
+        try:
+            if not server.reserve_web():
+                return []
+            return web_broker.broker('search', args).get('data', {}).get('web', [])
+        finally:
+            slot.release()
+
+    rows, searches = web_broker.prefetch_candidates(seed, lookup, plan)
+    if not rows and not primary.get('success'):
+        return primary
+    combined = {'success': True, 'data': {'web': rows}, 'metadata': {
+        'backend': 'searxng', 'outcome': 'results' if rows else 'no_results'}}
+    result = research_search(server, turn_id, request, combined)
+    result['metadata']['searches'] = searches
+    return result
+
+
+def research_search(server, turn_id, request, primary):
+    """Only the host can attach validated public search results to the fixed judge request."""
+    query, limit = request['query'], request['limit']
+    domains = tuple(domain.lower() for domain in web_broker.SITE_FILTER.findall(query))
+    rows = primary.get('data', {}).get('web', [])
+    candidates = []
+    for row in rows:
+        url = row['url']
+        if ('?' in url or '#' in url or url in candidates
+                or domains and not web_broker.matches_site(row, domains)):
+            continue
+        candidates.append(url)
+        if len(candidates) == 2:
+            break
+
+    def read(url):
+        slot = server.web_slots['extract']
+        if not slot.acquire(blocking=False):
+            return ''
+        try:
+            if not server.reserve_web():
+                return ''
+            result = web_broker.broker('extract', {'url': url, 'fast': True})
+            return result.get('data', {}).get('content', '')
+        finally:
+            slot.release()
+
+    if candidates:
+        pool = ThreadPoolExecutor(max_workers=2)
+        try:
+            jobs = {pool.submit(read, url): url for url in candidates}
+            done, _ = wait(jobs, timeout=web_broker.EXTRACT_BATCH_BUDGET)
+            excerpts = {jobs[job]: job.result() for job in done}
+            for row in rows:
+                content = excerpts.get(row['url'])
+                if content and content.strip():
+                    row['source_excerpt'] = web_broker.evidence_excerpt(query, content)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def decide(payload):
+        return research_call(server, turn_id, payload)
+
+    def supplement():
+        if not server.reserve_web_once(turn_id) or not server.reserve_web():
+            return []
+        extra = search_deepseek({'query': query, 'limit': limit, 'timeout_ms': web_broker.SUPPLEMENT_TIMEOUT_MS},
+                                server.litellm_credential, content=True)
+        return [r for r in extra.get('data', {}).get('web', [])
+                if not domains or web_broker.matches_site(r, domains)]
+
+    initial = {row['url'] for row in rows if row.get('source_excerpt')}
+    ranked, review = web_broker.review_sources(query, rows, decide, supplement, limit)
+    if request.get('prefetch'):
+        review['added_excerpt'] = any(row.get('source_excerpt') and row['url'] not in initial for row in ranked)
+    if not ranked:
+        return primary
+    if not rows:
+        primary = {'success': True, 'data': {}, 'metadata': {'backend': 'deepseek', 'outcome': 'results'}}
+    primary['data']['web'] = ranked
+    primary['metadata']['review'] = {**review, 'reads': len(candidates)}
+    return primary
+
+
+def search_deepseek(requested, credential, *, content=False):
+    timeout = requested['timeout_ms'] / 1000
+    deadline = time.monotonic() + timeout
+    conn = http.client.HTTPSConnection(LITELLM_HOST, timeout=timeout)
+    payload = {'query': requested['query'], 'max_results': requested['limit'], 'need_content': content}
+    try:
+        conn.request('POST', '/v1/search/deepseek-search', json.dumps(payload).encode(),
+                     {'Authorization': 'Bearer ' + credential, 'Content-Type': 'application/json'})
+        response = conn.getresponse()
+        if response.status != 200:
+            return web_broker.failure('upstream_http', response.status)
+        data = buffer_response(conn, response, web_broker.MAX_UPSTREAM, deadline)
+        return web_broker.deepseek_results(json.loads(data.raw), requested['limit'],
+                                           query=requested['query'] if content else None)
+    except TimeoutError:
+        return web_broker.failure('upstream_timeout')
+    except (OSError, http.client.HTTPException):
+        return web_broker.failure('upstream_unavailable')
+    except (ValueError, UnicodeError):
+        return web_broker.failure('invalid_response')
+    finally:
+        conn.close()
 
 
 def chat_response_problem(response, model):
@@ -1031,7 +1247,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                          '/v1/chart/geocode', '/v1/chart/route', '/v1/chart/map'):
             self.do_chart()
             return
-        if self.path in ('/v1/web/search', '/v1/web/extract'):
+        if self.path in ('/v1/web/search', '/v1/web/extract', '/v1/web/search-supplement'):
             self.do_web()
             return
         if self.path == x_post.PATH:
@@ -1109,7 +1325,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             upstream_status = None
             primary = route
             fallback_deadline = time.monotonic() + TIMEOUT
-            use_muse_fallback = primary['name'] in ('luna', 'sol', 'luna-fast', 'sol-fast', 'sol-ultrafast')
+            use_muse_fallback = primary['name'] in ('luna', 'astra', 'sol', 'astra-fast', 'luna-fast', 'sol-fast', 'sol-ultrafast')
             fallback = ({**PROFILES['muse'], 'name': 'muse'}
                         if use_muse_fallback else TEXT_FALLBACK)
             if chat:
@@ -1141,7 +1357,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 payload.pop('service_tier', None)
                 if route.get('service_tier'):
                     payload['service_tier'] = route['service_tier']
-                if route['name'] == 'sol-ultrafast':
+                if route.get('fixed_effort'):
                     payload['reasoning'] = {'effort': route['effort']}
                 if route.get('omit_reasoning'):
                     payload.pop('reasoning', None)
@@ -1159,15 +1375,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except (OSError, ValueError, http.client.HTTPException):
                     problem = True
                     response = BufferedResponse(502, 'application/json', b'{"error":"upstream unavailable"}')
+                tracker.feed(response.raw)
+                tracker.finish()
+                if not (chat or messages or image_text):
+                    log_responses_attempt(tracker, payload, primary, route, attempt, upstream_status, turn_id, problem)
                 if not problem or attempt or messages or image_text: break
-                tracker.feed(response.raw); tracker.finish()
                 with self.server.usage_lock:
                     finish_token_usage(self.server, tracker, *receipt, upstream_status, model=route.get('usage_model', route['model']))
                 receipt = None
                 safe_diagnostic('model_fallback', upstream_status)
                 conn.close()
             if problem:
-                tracker.feed(response.raw); tracker.finish()
                 self.send_json(502, {"error":"upstream unavailable"})
                 return
             upstream_status = response.status
@@ -1195,7 +1413,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     conn.sock.settimeout(max(0.1, deadline - time.monotonic()))
                 chunk = response.read1(65536)
                 if not chunk:
-                    tracker.finish()
                     if tracker.failed:
                         safe_diagnostic("upstream_protocol")
                         break
@@ -1209,7 +1426,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if received > MAX_RESPONSE:
                     safe_diagnostic("response_limit")
                     break
-                tracker.feed(chunk)
                 self.wfile.write(f"{len(chunk):X}\r\n".encode() + chunk + b"\r\n")
                 self.wfile.flush()
             self.close_connection = True
@@ -1359,6 +1575,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_web(self):
         operation = self.path.rsplit('/', 1)[-1]
+        supplement = operation == 'search-supplement'
+        event = 'web_supplement' if supplement else 'web_' + operation
         try:
             if (self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json'
                     or self.headers.get('Transfer-Encoding') or len(self.headers.get_all('Content-Length', [])) != 1):
@@ -1374,24 +1592,53 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body.extend(chunk)
             requested = web_broker.validate(operation, json.loads(body))
         except (ValueError, TypeError, UnicodeError):
-            safe_diagnostic('web_' + operation + '_failed', web_error='invalid_request')
+            safe_diagnostic(event + '_failed', web_error='invalid_request')
             self.send_json(400, web_broker.failure('invalid_request'))
             return
-        slot = self.server.web_slots[operation]
+        slot = self.server.web_slots['search' if supplement else operation]
         if not slot.acquire(blocking=False):
-            safe_diagnostic('web_' + operation + '_failed', web_error='busy')
+            safe_diagnostic(event + '_failed', web_error='busy')
             self.send_json(429, web_broker.failure('busy'))
             return
         try:
+            if supplement and not self.server.reserve_web_once(self.usage_turn):
+                safe_diagnostic(event + '_failed', web_error='turn_limit', web_reason=requested['reason'])
+                self.send_json(429, web_broker.failure('turn_limit'))
+                return
             if not self.server.reserve_web():
-                safe_diagnostic('web_' + operation + '_failed', web_error='hourly_limit')
+                safe_diagnostic(event + '_failed', web_error='hourly_limit')
                 self.send_json(429, web_broker.failure('hourly_limit'))
                 return
-            value = web_broker.broker(operation, requested)
+            started = time.monotonic()
+            prefetch = operation == 'search' and requested.get('prefetch')
+            reviewed = False
+            if prefetch:
+                if not self.server.reserve_web_once(self.usage_turn, 'review'):
+                    self.send_json(429, web_broker.failure('turn_limit'))
+                    return
+                value = prefetch_search(self.server, self.usage_turn, requested)
+                reviewed = True
+            elif supplement:
+                value = search_deepseek(requested, self.server.litellm_credential)
+            else:
+                value = web_broker.broker(operation, requested)
+                if (operation == 'search' and requested.get('review') and value.get('success')
+                        and len(requested['query']) <= web_broker.SUPPLEMENT_QUERY_LIMIT
+                        and self.server.reserve_web_once(self.usage_turn, 'review')):
+                    value = research_search(self.server, self.usage_turn, requested, value)
+                    reviewed = True
+            if reviewed:
+                review = value.get('metadata', {}).get('review', {})
+                print(json.dumps({'category': 'web_review', 'duration_ms': round((time.monotonic() - started) * 1000),
+                                  'prefetch': bool(prefetch), 'searches': value.get('metadata', {}).get('searches', 1),
+                                  **review}), flush=True)
             if len(json.dumps(value, ensure_ascii=False).encode('utf-8')) > web_broker.MAX_RESPONSE:
                 value = web_broker.failure('response_limit')
-            safe_diagnostic('web_' + operation + ('_ok' if value.get('success') else '_failed'),
-                            value.get('upstream_status'), web_error=value.get('error_category'))
+            safe_diagnostic(event + ('_ok' if value.get('success') else '_failed'),
+                            value.get('upstream_status'), web_error=value.get('error_category'),
+                            web_reason=requested.get('reason') if supplement else None,
+                            web_count=len(value.get('data', {}).get('web', [])) if supplement else None,
+                            web_ms=round((time.monotonic() - started) * 1000) if supplement else None)
             self.send_json(200, value, ensure_ascii=False)
         finally:
             slot.release()
@@ -1552,7 +1799,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             origin, turn_id = self.server.usage_context(self.usage_turn)
             call_id = uuid.uuid4().hex
             image_recorded = False
-            routes = (alias, 'sunburst' if alias == 'flare' else 'flare')
+            routes = {'flare': ('flare', 'sunburst'), 'sunburst': ('sunburst', 'flare')}.get(alias, (alias,))
             for attempt, alias in enumerate(routes):
                 if attempt:
                     if not self.server.reserve_image_call():
@@ -1565,11 +1812,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 attempt_deadline = time.monotonic()+60
                 api_model = image_profile['api_model']
                 conn = http.client.HTTPSConnection(image_profile['host'], timeout=60, context=ssl.create_default_context())
-                body = {'model': api_model, 'prompt': provider_prompt(payload, editing=editing), 'n': 1,
-                        'quality': image_profile['quality'], 'size': 'auto' if editing else '1024x1024',
-                        'output_format': 'png'}
-                if 'background' in payload:
-                    body['background'] = payload['background']
+                body = {'model': api_model, 'prompt': provider_prompt(payload, editing=editing), 'n': 1}
+                if image_profile.get('api_mode') == 'gemini':
+                    image_config = {}
+                    if not editing:
+                        image_config['aspectRatio'] = '1:1'
+                    if 'background' in payload:
+                        image_config['background'] = payload['background'].upper()
+                    if image_config:
+                        body['imageConfig'] = json.dumps(image_config) if editing else image_config
+                else:
+                    body.update(quality=image_profile['quality'], size='auto' if editing else '1024x1024',
+                                output_format='png')
+                    if 'background' in payload:
+                        body['background'] = payload['background']
                 try:
                     if editing:
                         raw_body, content_type = multipart_image(body, source)
@@ -1584,7 +1840,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 except (OSError, ValueError, http.client.HTTPException):
                     problem = True
                     response = BufferedResponse(502, 'application/json', b'{"error":"upstream unavailable"}')
-                if not problem or attempt: break
+                if not problem or attempt == len(routes) - 1:
+                    break
                 record_usage(getattr(self.server, 'ledger_dir', None), image_model,
                              {'input':0,'cached':0,'output':0,'kind':'image_generation','images':1,
                               'quality':image_profile['quality'],'resolution':image_profile['resolution']},
@@ -1892,7 +2149,7 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             self.usage_turns = {key: turn for key, turn in self.usage_turns.items() if turn[1] > now}
             if turn_id in self.usage_turns or len(self.usage_turns) >= MAX_USAGE_TURNS:
                 return False
-            self.usage_turns[turn_id] = (origin, now + USAGE_TURN_TTL)
+            self.usage_turns[turn_id] = (origin, now + USAGE_TURN_TTL, set())
             return True
 
     def release_usage_turn(self, turn_id):
@@ -1905,6 +2162,14 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             if turn is not None and turn[1] > time.monotonic():
                 return turn[0], turn_id
         return 'other', None
+
+    def reserve_web_once(self, turn_id, purpose='supplement'):
+        with self.usage_turn_lock:
+            turn = self.usage_turns.get(turn_id)
+            if turn is None or turn[1] <= time.monotonic() or purpose in turn[2]:
+                return False
+            turn[2].add(purpose)
+            return True
 
     def reserve_web(self):
         now = time.monotonic()

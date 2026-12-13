@@ -41,28 +41,36 @@ def market_analysis(query):
 IMAGE_TRANSLATION_PROFILES = ('hydrogen',)
 DISCORD_PERSONAS = ('yaniko', 'dafeiyu')
 RETIRED_PROFILES = frozenset(('carbon', 'hy4-flash', 'haiku', 'minimax',
-                              'terra', 'astra', 'grok', 'grok-fast', 'sonnet'))
+                              'terra', 'grok', 'grok-fast', 'sonnet'))
 
 
 PROFILES = {
     'luna': {'provider': 'custom', 'model': 'gpt-6-luna', 'api_model': 'openai/gpt-6-luna', 'effort': 'medium',
              'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
+    'astra': {'provider': 'custom', 'model': 'gpt-6.3-astra', 'api_model': 'openai/gpt-6.3-astra', 'effort': 'medium',
+              'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'sol': {'provider': 'custom', 'model': 'gpt-6.2-sol', 'api_model': 'cpa/gpt-6.2-sol', 'effort': 'medium',
             'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'muse': {'provider': 'opencode-go', 'model': 'muse-spark-1.3-contributor',
              'api_model': 'opencode-go/muse-spark-1.3-contributor',
              'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
+    'ember': {'provider': 'opencode-go', 'model': 'muse-ember-1.1-free',
+              'api_model': 'opencode-go/muse-ember-1.1-free', 'effort': 'low',
+              'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'deepseek': {'provider': 'custom', 'model': 'deepseek-flash', 'api_model': LITELLM_DEEPSEEK, 'usage_model': 'deepseek-flash',
                  'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'mimo': {'provider': 'opencode-go', 'model': 'mimo-v2.6-flash',
              'api_model': 'opencode-go/mimo-v2.6-flash',
              'host': LITELLM_HOST, 'path': '/v1/chat/completions',
              'credential': LITELLM_CREDENTIAL, 'api_mode': 'chat_completions'},
+    'astra-fast': {'provider': 'custom', 'model': 'gpt-6.3-astra-fast', 'effort': 'low',
+                   'api_model': 'openai/gpt-6.3-astra', 'service_tier': 'priority', 'fixed_effort': True,
+                   'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'sol-fast': {'provider': 'custom', 'model': 'gpt-6.2-sol-fast', 'effort': 'medium',
                  'api_model': 'cpa/gpt-6.2-sol', 'service_tier': 'priority',
                  'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'sol-ultrafast': {'provider': 'custom', 'model': 'gpt-6.2-sol-ultrafast', 'effort': 'low',
-                      'api_model': 'cpa/gpt-6.2-sol', 'service_tier': 'ultrafast',
+                      'api_model': 'cpa/gpt-6.2-sol', 'service_tier': 'ultrafast', 'fixed_effort': True,
                       'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'luna-fast': {'provider': 'custom', 'model': 'gpt-6-luna-fast', 'effort': 'medium',
                   'api_model': 'openai/gpt-6-luna', 'service_tier': 'priority',

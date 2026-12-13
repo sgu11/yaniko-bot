@@ -6,25 +6,26 @@
 
 - 상류: https://github.com/Neko3000/deepseek-whalechan
 - 핀 커밋: `ced7e609db91e8743e7919611eee31f1c093b7e9` (main, 2026-10-15)
-- 용도: 키워드 분기 시 턴 지시에 넣는 스펙 텍스트 + (승인 후) 신원 고정 앵커
+- 용도: 키워드 분기 시 턴 지시에 넣는 스펙 텍스트와 캐릭터 외형을 유지하는 참조 이미지
 - 라이선스: 스펙 문서·카탈로그 메타데이터는 CC BY-NC-SA 4.0, 스크립트·상수는
-  MIT. 참조 이미지 155종에는 blanket 부여가 없으며 귀속만으로 복사·재배포·
+  MIT. 참조 이미지 155종에 대한 일괄 이용 허가는 없으며 귀속만으로 복사·재배포·
   이미지생성서비스 전송이 승인되지 않는다(THIRD-PARTY-NOTICES).
-  오너는 README·Skills 문서의改编·정리를 정식 승인(Issue #3 회신)했다.
-  이미지의 yaniko-bot 이용은 별도 승인이 필요해 바이트를 두지 않는다.
+  오너는 README·Skills 문서의 각색·정리를 정식 승인(Issue #3 회신)했다.
 - 귀속: `DeepSeek Whale-chan` + 원본 레포 링크, 원저작자 Bilibili
   ZipZipPipe/上善无形 권리 유지, DeepSeek 공식과 무관한 커뮤니티 프로젝트.
 
-## 이미지 이용 근거 (정정 기록)
+## 이미지 이용 근거
 
 오너는 DSH 통합(15종 재배포 + 참조편집식 앵커 전송, 무료·비상업·귀속)에
 대해 "没问题，请推进"으로 진행을 승인하고 생태계 확대를 명시했다. 참조
 이미지는 프로젝트가 생성·측정한 산출물이며, 서드파티 고지는 모티브 원저작자
-크레딧이다. yaniko-bot 이용은 동일 조건(사적·비상업·귀속·이의 시 즉시 삭제)
-으로 그 승인 취지의 연장선에 둔다. 별도 승인을 요구했던 이전 판단은
-과도하게 좁은 해석이었음을 기록한다.
+크레딧이다. 위 승인은 DSH에 대한 답변이다. 이 저장소는 같은 조건에서
+승인 취지를 적용하며 사적·비상업 이용, 귀속 표시, 이의 제기 시 즉시 삭제를 전제로 한다.
 
-## 파생 앵커 (Stage 3 설치분, webp→JPEG q90, 1024×1024 RGB)
+[배포 목록](../deployment-files.json)은 파생 JPEG와 아래 참조 문서를 사용한다.
+[프로필 검증 코드](../../../scripts/yaniko/profile_switch.py)가 표에서 상대 경로와 SHA-256을 읽는다.
+
+## 파생 앵커 (WebP → JPEG q90, 1024×1024 RGB)
 
 | 앵커 | sha256 | 크기 |
 |---|---|---|
@@ -36,7 +37,7 @@
 
 위치는 `third_party/whalechan-anchors/`(gitignore). 설치 전 이 표와 대조한다.
 
-## 핀 파일 해시 (Stage 2 사용)
+## 참조 문서 해시
 
 | 파일 | sha256 |
 |---|---|
@@ -45,7 +46,7 @@
 | `skills/whalechan-image-character/references/reference-index.md` | `b39c8e98f43e8593bb5cb85229abb326a7881314ccc6851dba744624cfae92ff` |
 | `skills/whalechan-image-character/references/reference-catalog.json` | `96fdc1ca74662772e0a95826d82b874203b4462c958507a091de597f2b9fd623` |
 
-## 예약 파일 해시 (Stage 3 승인 후 사용, 현시점 미설치)
+## 원본 WebP 해시 (배포 목록에서 제외)
 
 | 파일 | sha256 |
 |---|---|
@@ -58,5 +59,5 @@
 ## 새 체크아웃 절차
 
 1. `git clone https://github.com/Neko3000/deepseek-whalechan.git third_party/deepseek-whalechan`
-2. `git -C third_party/deepseek-whalechan rev-parse HEAD`가 위 핀 커밋과 같은지 확인
+2. 상류 체크아웃에서 위 핀 커밋을 선택한 뒤 `git -C third_party/deepseek-whalechan rev-parse HEAD`로 확인
 3. 위 표의 해시와 대조 (하나라도 다르면 중단)

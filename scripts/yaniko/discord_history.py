@@ -37,9 +37,13 @@ class DiscordHistory:
         self._write(filename, record, replace=False)
         return filename, record
 
-    def finish(self, turn, outputs, attachments=()):
+    def finish(self, turn, outputs, attachments=(), *, turn_tags=(), completed=None):
         filename, record = turn
         result = {**record, 'outputs': list(outputs)}
+        if turn_tags:
+            result['turn_tags'] = [tag for tag in turn_tags if re.fullmatch('[0-9a-f]{16}', tag)][:8]
+        if type(completed) is bool:
+            result['completed'] = completed
         if attachments:
             result['output_attachments'] = sorted(set(attachments))
         self._write(filename, result, replace=True)

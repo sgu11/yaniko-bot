@@ -32,15 +32,15 @@ class WorkerModelTests(unittest.TestCase):
                 server.slot.acquire()
                 try:self.assertEqual(request('POST','/v1/model',{'profile':'mimo'})[0],429)
                 finally:server.slot.release()
-                self.assertEqual(request('POST','/v1/model',{'profile':'mimo'}),(200,{'ok':True,'profile':'mimo'}));idle()
+                self.assertEqual(request('POST','/v1/model',{'profile':'ember'}),(200,{'ok':True,'profile':'ember'}));idle()
                 self.assertEqual(request('POST','/v1/chat',{'query':'one','profile':'deepseek'})[0],200);idle()
                 self.assertEqual(server.run_turn.call_args.kwargs,{'profile':'deepseek','image_profile':server.image_profile})
-                self.assertEqual(request('GET','/v1/model')[1]['profile'],'mimo')
+                self.assertEqual(request('GET','/v1/model')[1]['profile'],'ember')
                 self.assertEqual(request('POST','/v1/chat',{'query':'next'})[0],200);idle()
-                self.assertEqual(server.run_turn.call_args.kwargs,{'profile':'mimo','image_profile':server.image_profile})
+                self.assertEqual(server.run_turn.call_args.kwargs,{'profile':'ember','image_profile':server.image_profile})
                 self.assertEqual(Path(directory,'model.json').stat().st_mode & 0o777,0o600)
                 second=w.Server(directory+'/second.sock',w.Handler)
-                try:self.assertEqual(second.profile,'mimo')
+                try:self.assertEqual(second.profile,'ember')
                 finally:second.server_close()
             finally:server.shutdown();server.server_close();thread.join()
 
@@ -59,7 +59,8 @@ class ProxyRouteTests(unittest.TestCase):
         proxy.prepare_chat_payload(dict(base,messages=[{'role':'user','content':[image]}]),expected_model=base['model'])
         with self.assertRaises(ValueError):
             proxy.prepare_chat_payload(dict(base,messages=[{'role':'user','content':[image]*(proxy.MAX_IMAGES + 1)}]),expected_model=base['model'])
-        with self.assertRaises(ValueError):proxy.upstream_headers({},'synthetic',{'name':'mimo'})
+        with self.assertRaises(ValueError):
+            proxy.upstream_headers({}, 'synthetic', PROFILES['mimo'])
         event={'model':'mimo-v2.6-flash','choices':[{'finish_reason':'stop','delta':{'content':'한글\u2028끝'}}],
                'usage':{'prompt_tokens':10,'completion_tokens':2,'prompt_tokens_details':{'cached_tokens':3}}}
         raw=('data: '+json.dumps(event,ensure_ascii=False)+'\n\ndata: [DONE]\n\n').encode()
@@ -156,10 +157,11 @@ class ProxyRouteTests(unittest.TestCase):
                         expected_key = 'synthetic-litellm'
                         self.assertEqual(args[3]['Authorization'], 'Bearer ' + expected_key)
                     self.assertEqual(record.call_args.args[1],profile.get('usage_model', profile['model']))
-                    if alias=='mimo':
-                        self.assertEqual(record.call_args.args[2],{'input':10,'output':1,'cached':4})
+                    if profile['provider'] == 'opencode-go':
                         self.assertEqual(wire['session_id'], 'synthetic')
                         self.assertNotIn('x-opencode-session', args[3])
+                    if alias == 'mimo':
+                        self.assertEqual(record.call_args.args[2], {'input':10,'output':1,'cached':4})
             finally:server.shutdown();server.server_close();thread.join()
 
 

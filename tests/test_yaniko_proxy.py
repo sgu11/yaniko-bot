@@ -368,6 +368,24 @@ class FailureTests(unittest.TestCase):
         return ('data: {"type":"response.completed","response":%s}\n\n'
                 % json.dumps(response)).encode()
 
+    def test_astra_forwards_openai_responses_and_uses_muse_on_failure(self):
+        first, second = mock.Mock(sock=None), mock.Mock(sock=None)
+        for conn, status in ((first, 'failed'), (second, 'completed')):
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = 'text/event-stream'
+            response.read1.side_effect = [self.completed(status), b'']
+        self.server.ledger_dir = self.temp.name
+        with mock.patch.object(proxy.http.client, 'HTTPSConnection', side_effect=[first, second]):
+            status, _, _ = self.request('POST', '/v1/responses', json.dumps(
+                {'model': 'gpt-6.3-astra', 'reasoning': {'effort': 'high'}}))
+        self.assertEqual(status, 200)
+        args = first.request.call_args.args
+        self.assertEqual(args[1], '/v1/responses')
+        self.assertEqual(json.loads(args[2])['model'], 'openai/gpt-6.3-astra')
+        self.assertEqual(json.loads(args[2])['reasoning']['effort'], 'high')
+        self.assertEqual(json.loads(second.request.call_args.args[2])['model'], model_profiles.PROFILES['muse']['api_model'])
+
     def test_only_failed_status_aborts(self):
         self.assertTrue(proxy.stream_failed(self.completed("failed", {"code": "server_error"})))
         self.assertTrue(proxy.stream_failed(json.dumps(
@@ -410,6 +428,58 @@ class FailureTests(unittest.TestCase):
                    for line in file.read_text().splitlines()]
         self.assertEqual([(row['model'], row['evidence']) for row in records],
                          [('deepseek-flash', 'unknown'), ('gpt-6-luna', 'unknown')])
+
+    def test_responses_attempt_logs_incomplete_and_fallback_without_private_data(self):
+        marker = 'fixture-private-content'
+        primary_model = model_profiles.PROFILES['ember']['api_model']
+        fallback_model = model_profiles.PROFILES['luna']['api_model']
+        usage = {'input_tokens': 5000, 'output_tokens': 83,
+                 'output_tokens_details': {'reasoning_tokens': 75}}
+        frames = [
+            {'type': 'response.incomplete', 'response': {
+                'status': 'incomplete', 'model': primary_model, 'usage': usage, 'max_output_tokens': 128,
+                'incomplete_details': {'reason': 'max_output_tokens', 'debug': marker},
+                'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': marker}]}]}},
+            {'type': 'response.completed', 'response': {
+                'status': 'completed', 'model': fallback_model, 'usage': usage,
+                'incomplete_details': {'reason': marker}}},
+        ]
+        connections = []
+        for frame in frames:
+            conn = mock.Mock(sock=None)
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = 'text/event-stream'
+            response.read1.side_effect = [b'data: ' + json.dumps(frame).encode() + b'\n\n', b'']
+            connections.append(conn)
+        turn_id = 'a' * 32
+        self.assertTrue(self.server.register_usage_turn(turn_id, 'discord'))
+        self.server.ledger_dir = self.temp.name
+        with (mock.patch.object(UnixClient, 'usage_turn', turn_id),
+              mock.patch.object(proxy.http.client, 'HTTPSConnection', side_effect=connections),
+              mock.patch('builtins.print') as printer):
+            status, _, _ = self.request('POST', '/v1/responses', json.dumps({
+                'model': model_profiles.PROFILES['ember']['model'], 'input': marker,
+                'max_output_tokens': 4096, 'reasoning': {'effort': 'low'},
+            }))
+        self.assertEqual(status, 200)
+        logs = [json.loads(call.args[0]) for call in printer.call_args_list]
+        attempts = [row for row in logs if row['category'] == 'model_responses_attempt']
+        self.assertEqual(len(attempts), 2)
+        first, second = attempts
+        self.assertEqual((first['terminal_event'], first['terminal_status'], first['incomplete_reason']),
+                         ('response.incomplete', 'incomplete', 'max_output_tokens'))
+        self.assertEqual((first['upstream_model'], first['output_cap'], first['reported_output_cap'],
+                          first['reasoning_effort']), (primary_model, 4096, 128, 'low'))
+        self.assertEqual((first['input_tokens'], first['output_tokens'], first['reasoning_tokens']),
+                         (5000, 83, 75))
+        self.assertEqual([(row['requested_profile'], row['attempt_profile'], row['attempt'], row['disposition'])
+                          for row in attempts],
+                         [('ember', 'ember', 1, 'fallback'), ('ember', 'luna-fallback', 2, 'returned')])
+        self.assertEqual(first['turn_tag'], second['turn_tag'])
+        self.assertEqual(second['incomplete_reason'], 'other')
+        self.assertNotIn(marker, json.dumps(logs))
+        self.assertNotIn(turn_id, json.dumps(logs))
 
 
 if __name__ == "__main__":

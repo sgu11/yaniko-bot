@@ -36,6 +36,42 @@ SENDER = {'discord_user_id': str(USER), 'display_name': '동명이인 ] "표시�
 
 
 class Tier3ArchitectureTests(unittest.IsolatedAsyncioTestCase):
+    def test_pipeline_context_and_flow(self):
+        agent = NS(_lab_visual_skill='시각화 가이드')
+        for request in ('현재 봇 파이프라인 설명해봐', '봇 아키텍처', '지금 너의 파이프라인 구조를 설명해줘', '야니코의 현재 구조를 플로우차트로 보여줘',
+                        '넌 질문을 어떻게 처리해?', 'your current pipeline'):
+            policy = turn.turn_policy(agent, relay.Conversation().query(request, SENDER), None)
+            self.assertIn('Jev는 읽은 자료', policy)
+            self.assertIn('DeepSeek Flash', policy)
+            self.assertIn('선입선출', policy)
+            self.assertIn('Muse로 한 번', policy)
+            self.assertIn('Jev가 관련성과 충분성을', policy)
+            self.assertIn('450~650자', policy)
+            self.assertIn('흐름도를 자동 첨부', policy)
+            self.assertNotIn('시각화 가이드', policy)
+            provider = NS()
+            state = NS(agent=NS(model=turn.DEEPSEEK_MODEL), current_request=request)
+            self.assertEqual(turn.prefetch_turn(state, provider, ''), ('', False))
+        for request in ('너의 구조를 텍스트로만 설명해', '네 파이프라인을 흐름도 없이 설명해',
+                        '너의 구조를 JSON으로', '너의 기억 범위가 뭐야?', 'CI 파이프라인을 설명해줘'):
+            policy = turn.turn_policy(agent, relay.Conversation().query(request, SENDER), None)
+            self.assertNotIn('흐름도를 자동 첨부', policy)
+
+    def test_architecture_followup_is_scoped_to_current_sender(self):
+        conversation = relay.Conversation()
+        conversation.remember('현재 봇 파이프라인 설명해봐', '가상의 이전 답변', SENDER)
+        request = '그럼 폴백은 언제 일어나?'
+        query = conversation.query(request, SENDER)
+        policy = turn.turn_policy(NS(), query, None)
+        self.assertIn('Muse로 한 번', policy)
+        self.assertNotIn('흐름도를 자동 첨부', policy)
+        state = NS(agent=NS(model=turn.DEEPSEEK_MODEL), current_request=request)
+        self.assertEqual(turn.prefetch_turn(state, NS(), turn.current_frame(query)[0], sender=SENDER), ('', False))
+        other = dict(SENDER, discord_user_id=str(USER + 1))
+        for text, sender in ((request, other), ('그럼 내일 날씨는?', SENDER), ('다른 봇 파이프라인 설계해줘', SENDER)):
+            self.assertNotIn('Muse로 한 번', turn.turn_policy(NS(), conversation.query(text, sender), None))
+        self.assertIn('bot_architecture', prompt_modules.select_modules('Jev는 어떤 역할이야?'))
+
     def test_map_alternative_keeps_geometry_turn_local_and_recovers_invalid_arguments(self):
         charts = turn.chart_tools
         primary = [[35.7, 139.7], [35.55, 138.31]]
@@ -114,7 +150,9 @@ class Tier3ArchitectureTests(unittest.IsolatedAsyncioTestCase):
                                   ('세 가지 방식을 코드블럭으로 보여줘', False)):
             query = relay.Conversation().query(request, SENDER)
             self.assertEqual('pillow-table 코드블록' in turn.turn_policy(agent, query, None), expected)
-        overview = relay.Conversation().query('커뮤니티 스위치 펌웨어의 상세 알려줘.', SENDER)
+        detail = relay.Conversation().query('커뮤니티 스위치 펌웨어의 상세 알려줘.', SENDER)
+        self.assertNotIn('시각화 가이드', turn.turn_policy(agent, detail, None))
+        overview = relay.Conversation().query('커뮤니티 스위치 펌웨어의 기능 범주를 정리해줘.', SENDER)
         policy = turn.turn_policy(agent, overview, None)
         self.assertIn('선택이 갈리면 flowchart TD', policy)
         self.assertIn('기능을 범주별로 설명하는 개요면 mindmap', policy)

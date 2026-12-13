@@ -47,13 +47,13 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(switch.render_config(rendered, name), rendered)
 
     def test_header_contract_depends_on_fixed_profile(self):
-        for name in profiles.PROFILES:
-            with patch.object(proxy, 'PROFILE', {'name':name}):
+        for name, profile in profiles.PROFILES.items():
+            with self.subTest(name=name), patch.object(proxy, 'PROFILE', {'name': name, **profile}):
                 incoming={'User-Agent':'Hermes/fixture','x-opencode-session':'synthetic','Authorization':'attacker','Host':'attacker'}
                 headers=proxy.upstream_headers(incoming,'fixture')
                 self.assertEqual(headers['Authorization'],'Bearer fixture')
                 self.assertNotIn('Host',headers)
-                if name in ('muse','mimo'):
+                if name in ('muse', 'mimo', 'ember'):
                     self.assertEqual(headers['x-opencode-session'],'synthetic')
                     for user_agent in ('HermesAgent/fixture', 'Yaniko-Bot-Verify/fixture'):
                         verified = proxy.upstream_headers(dict(incoming, **{'User-Agent': user_agent}), 'fixture')

@@ -77,7 +77,8 @@ class WhalechanQualityTests(unittest.TestCase):
     def test_canonical_block_conditional(self):
         plain = json.loads(g.provider_prompt({'prompt': '고래소녀 스티커'}))
         self.assertIn('maid outfit', plain['prompt'])
-        self.assertEqual(plain['render_rule'], g.DEFAULT_RENDER_RULE)
+        self.assertIn('cel shading', plain['prompt'])
+        self.assertNotIn('render_rule', plain)
         custom = json.loads(g.provider_prompt({'prompt': '고래소녀 스티커', 'render_style': '수채화'}))
         self.assertIn('whale-fin girl', custom['prompt'])
         self.assertNotIn('cel shading', custom['prompt'])

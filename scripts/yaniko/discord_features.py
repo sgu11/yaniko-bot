@@ -8,6 +8,8 @@ import sqlite3
 import time
 
 STATE_DIRECTORY = 'yaniko-bot-discord-features'
+MAINTENANCE_LIMIT = 32
+MAINTENANCE_TTL = 24 * 3600
 NOTE_LIMIT = 12
 VERSION_LIMIT = 5
 BODY_LIMIT = 64000
@@ -25,6 +27,10 @@ class DiscordFeatures:
         self.path = Path(directory) / 'features.sqlite3'
         with closing(self.connect()) as db, db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS maintenance_queue (
+                    message INTEGER PRIMARY KEY, channel INTEGER NOT NULL,
+                    stack INTEGER NOT NULL, queued_at INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS characters (
                     scope TEXT PRIMARY KEY, persona TEXT NOT NULL
                 );
@@ -43,6 +49,27 @@ class DiscordFeatures:
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=2)
+
+    def defer_question(self, stack, channel, message):
+        """Only Discord references survive a gateway restart, never question text."""
+        with closing(self.connect()) as db, db:
+            now = int(time.time())
+            db.execute('DELETE FROM maintenance_queue WHERE queued_at < ?', (now - MAINTENANCE_TTL,))
+            if db.execute('SELECT 1 FROM maintenance_queue WHERE message=?', (message,)).fetchone():
+                return False
+            if db.execute('SELECT count(*) FROM maintenance_queue WHERE stack=?', (stack,)).fetchone()[0] >= MAINTENANCE_LIMIT:
+                raise ValueError('maintenance queue full')
+            db.execute('INSERT INTO maintenance_queue VALUES (?, ?, ?, ?)', (message, channel, stack, now))
+            return True
+
+    def deferred_questions(self):
+        with closing(self.connect()) as db, db:
+            db.execute('DELETE FROM maintenance_queue WHERE queued_at < ?', (int(time.time()) - MAINTENANCE_TTL,))
+            return db.execute('SELECT stack, channel, message FROM maintenance_queue ORDER BY message').fetchall()
+
+    def finish_question(self, message):
+        with closing(self.connect()) as db, db:
+            db.execute('DELETE FROM maintenance_queue WHERE message=?', (message,))
 
     def character(self, scope):
         with closing(self.connect()) as db:

@@ -377,7 +377,8 @@ class RelayTests(unittest.IsolatedAsyncioTestCase):
         collect.assert_awaited_once_with([('Reader X4', 'https://manufacturer.example/x4')])
         req.channel.send.assert_awaited_once()
         text, = req.channel.send.await_args.args
-        self.assertIn('사진 출처 · [Reader X4]', text)
+        self.assertIn('사진 출처 · Reader X4', text)
+        self.assertNotIn('https://', text)
         self.assertNotIn('사진 자료', text)
         files = req.channel.send.await_args.kwargs['files']
         self.assertEqual([file.filename for file in files], ['chart.png', 'reference-photo-1.jpg'])

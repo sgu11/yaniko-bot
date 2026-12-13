@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from datetime import datetime
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
@@ -33,26 +34,24 @@ LOOKUP_TOOLS = {"voice_web_search", "voice_web_extract", "voice_market_quote"}
 HANDOFF_TOOL = "continue_deep_research"
 TOOLS = LOOKUP_TOOLS | {HANDOFF_TOOL}
 
-VOICE_SEARCH_LIMIT = 3
-VOICE_EXTRACT_LIMIT = 2
-VOICE_RESEARCH_WINDOW = 22.0
-VOICE_MAX_ITERATIONS = 4
-LEGACY_RUN_BUDGET = 35
 
-STAGE1_SIMPLE_WINDOW = 14.0
-STAGE1_SIMPLE_RUN_BUDGET = 20
+class ResearchBudget(NamedTuple):
+    searches: int
+    extracts: int
+    window_seconds: float
+    max_iterations: int
+    run_budget_seconds: int
 
-STAGE1_COMPLEX_SEARCH_LIMIT = 2
-STAGE1_COMPLEX_EXTRACT_LIMIT = 1
-STAGE1_COMPLEX_WINDOW = 9.0
-STAGE1_COMPLEX_MAX_ITERATIONS = 4
-STAGE1_COMPLEX_RUN_BUDGET = 14
+    def apply_to(self, agent):
+        agent.max_iterations = self.max_iterations
+        agent.run_budget_seconds = self.run_budget_seconds
 
-STAGE2_SEARCH_LIMIT = 6
-STAGE2_EXTRACT_LIMIT = 4
-STAGE2_RESEARCH_WINDOW = 26.0
-STAGE2_MAX_ITERATIONS = 6
-STAGE2_RUN_BUDGET = 30
+
+SINGLE = ResearchBudget(searches=3, extracts=2, window_seconds=22, max_iterations=4, run_budget_seconds=35)
+STREAM_SIMPLE = SINGLE._replace(window_seconds=14, run_budget_seconds=20)
+STREAM_COMPLEX = ResearchBudget(searches=2, extracts=1, window_seconds=9, max_iterations=4, run_budget_seconds=14)
+DEEP = ResearchBudget(searches=6, extracts=4, window_seconds=26, max_iterations=6, run_budget_seconds=30)
+RECOVERY = ResearchBudget(searches=0, extracts=0, window_seconds=0, max_iterations=1, run_budget_seconds=10)
 
 EXA_SEARCH_TIMEOUT = 3.5
 EXA_EXTRACT_TIMEOUT = 4.0
@@ -251,7 +250,7 @@ def voice_guidance(text, *, context_query="", suppress_weather=False, suppress_f
 
 
 def is_complex_research_query(text, guide=None, *, followup_context=""):
-    """Classify queries that benefit from a tight Stage-1 scan + Stage-2 escalation."""
+    """Identify questions that need time reserved for follow-up research."""
     combined = topic_routes.normalize(f"{text}\n{followup_context}" if followup_context else text)
     if not combined or topic_routes.blocks_automatic(combined):
         return False
@@ -265,7 +264,7 @@ def is_complex_research_query(text, guide=None, *, followup_context=""):
 
 
 def should_use_stage2_reasoning(text, guide=None, *, missing_slots=(), followup_context=""):
-    """Selective S3* reasoning: ON for planning/protocol/compute/FX-comparison; OFF for simple fact recovery."""
+    """Use extra reasoning for analytical tasks and comparisons involving currency or math."""
     combined = topic_routes.normalize(f"{text}\n{followup_context}" if followup_context else text)
     topics = set((guide or {}).get("topics") or ())
     modules = set((guide or {}).get("modules") or ())
@@ -387,7 +386,8 @@ class VoiceTools:
         self.sources = set()
         self.started = False
         self.completed = set()
-        self.remaining = {"search": VOICE_SEARCH_LIMIT, "extract": VOICE_EXTRACT_LIMIT}
+        self.budget = SINGLE
+        self.remaining = {"search": SINGLE.searches, "extract": SINGLE.extracts}
         self.research_deadline = 0.0
         self.api_rounds = 0
         self.stage = 1
@@ -395,8 +395,6 @@ class VoiceTools:
         self.is_complex = False
         self.fast_extract = False
         self.force_no_tools = False
-        self.max_iterations = VOICE_MAX_ITERATIONS
-        self.run_budget_seconds = LEGACY_RUN_BUDGET
         self.handoff = None
         self.had_failure = False
         self.budget_hit = False
@@ -406,6 +404,12 @@ class VoiceTools:
         self.last_followup = ""
         self.last_guide = None
         self.last_requested_at = ""
+
+    def _reset_budget_unlocked(self, budget):
+        self.budget = budget
+        self.remaining = {"search": budget.searches, "extract": budget.extracts}
+        self.research_deadline = self.clock() + budget.window_seconds
+        self.api_rounds = 0
 
     def research(self):
         emit_event = False
@@ -544,7 +548,7 @@ class VoiceTools:
         """Prune exhausted lookup tools per round; force text wrap-up at deadline/final round."""
         with self._lock:
             self.api_rounds += 1
-            limit = self.max_iterations if max_iterations is None else max_iterations
+            limit = self.budget.max_iterations if max_iterations is None else max_iterations
             if not tools or self.handoff is not None or self.force_no_tools:
                 return []
             if self.api_rounds >= limit or self._budget_expired_unlocked():
@@ -783,33 +787,20 @@ class VoiceTools:
             suppress_finance=bool(tried_quote),
         )
         complex_query = bool(stream_segments) and is_complex_research_query(text, guide, followup_context=followup)
-        if stream_segments and complex_query:
-            search_lim, extract_lim = STAGE1_COMPLEX_SEARCH_LIMIT, STAGE1_COMPLEX_EXTRACT_LIMIT
-            window, max_iter, run_budget = STAGE1_COMPLEX_WINDOW, STAGE1_COMPLEX_MAX_ITERATIONS, STAGE1_COMPLEX_RUN_BUDGET
-            fast_extract = True
-        elif stream_segments:
-            search_lim, extract_lim = VOICE_SEARCH_LIMIT, VOICE_EXTRACT_LIMIT
-            window, max_iter, run_budget = STAGE1_SIMPLE_WINDOW, VOICE_MAX_ITERATIONS, STAGE1_SIMPLE_RUN_BUDGET
-            fast_extract = True
-        else:
-            search_lim, extract_lim = VOICE_SEARCH_LIMIT, VOICE_EXTRACT_LIMIT
-            window, max_iter, run_budget = VOICE_RESEARCH_WINDOW, VOICE_MAX_ITERATIONS, LEGACY_RUN_BUDGET
-            fast_extract = False
+        budget = SINGLE
+        if stream_segments:
+            budget = STREAM_COMPLEX if complex_query else STREAM_SIMPLE
 
         with self._lock:
             self.started = False
             self.sources.clear()
             self.completed.clear()
-            self.remaining = {"search": search_lim, "extract": extract_lim}
-            self.research_deadline = self.clock() + window
-            self.api_rounds = 0
+            self._reset_budget_unlocked(budget)
             self.stage = 1
             self.stream_segments = bool(stream_segments)
             self.is_complex = complex_query
-            self.fast_extract = fast_extract
+            self.fast_extract = self.stream_segments
             self.force_no_tools = False
-            self.max_iterations = max_iter
-            self.run_budget_seconds = run_budget
             self.handoff = None
             self.had_failure = False
             self.budget_hit = False
@@ -850,18 +841,14 @@ class VoiceTools:
         return json.dumps(data, ensure_ascii=False)
 
     def prepare_stage2(self, already_spoken, *, missing_slots=(), next_queries=()):
-        """Reset per-stage counters while preserving Stage-1 verified URLs & compact evidence."""
+        """Carry verified URLs and compact evidence into the next stage."""
         evidence = self._compact_evidence()
         with self._lock:
             self.stage = 2
             self.handoff = None
-            self.api_rounds = 0
+            self._reset_budget_unlocked(DEEP)
             self.fast_extract = False
             self.force_no_tools = False
-            self.remaining = {"search": STAGE2_SEARCH_LIMIT, "extract": STAGE2_EXTRACT_LIMIT}
-            self.research_deadline = self.clock() + STAGE2_RESEARCH_WINDOW
-            self.max_iterations = STAGE2_MAX_ITERATIONS
-            self.run_budget_seconds = STAGE2_RUN_BUDGET
             text = self.last_text
             followup = self.last_followup
             guide = self.last_guide
@@ -884,16 +871,13 @@ class VoiceTools:
         return json.dumps(data, ensure_ascii=False)
 
     def prepare_stage2_recovery(self, already_spoken, *, missing_slots=()):
-        """Build a tool-free one-shot synthesis prompt after a Stage-2 DSML leak."""
+        """Retry a malformed second segment using only the evidence already collected."""
         evidence = self._compact_evidence()
         with self._lock:
             self.stage = 2
             self.handoff = None
-            self.api_rounds = 0
+            self._reset_budget_unlocked(RECOVERY)
             self.force_no_tools = True
-            self.remaining = {"search": 0, "extract": 0}
-            self.max_iterations = 1
-            self.run_budget_seconds = 10
             text = self.last_text
             requested_at = self.last_requested_at
 
@@ -937,7 +921,7 @@ def _clear_agent_interrupt(agent):
 
 
 def run_voice_turn(agent, backend, payload, emit):
-    """Execute one voice turn with optional S3* 2-stage progressive escalation."""
+    """Emit a final answer or stream a verified prefix followed by a terminal segment."""
     stream_segments = bool(payload.get("stream_segments"))
     requested_weather = voice_weather.request(payload["text"], payload["history"])
     if requested_weather:
@@ -953,8 +937,8 @@ def run_voice_turn(agent, backend, payload, emit):
         return
 
     default_reasoning = getattr(agent, "reasoning_config", {"enabled": False})
-    default_max_iter = getattr(agent, "max_iterations", VOICE_MAX_ITERATIONS)
-    default_run_budget = getattr(agent, "run_budget_seconds", LEGACY_RUN_BUDGET)
+    default_max_iter = getattr(agent, "max_iterations", SINGLE.max_iterations)
+    default_run_budget = getattr(agent, "run_budget_seconds", SINGLE.run_budget_seconds)
 
     try:
         stage1_prompt = backend.turn(
@@ -967,8 +951,7 @@ def run_voice_turn(agent, backend, payload, emit):
         )
         _clear_agent_interrupt(agent)
         agent.reasoning_config = {"enabled": False}
-        agent.max_iterations = backend.max_iterations
-        agent.run_budget_seconds = backend.run_budget_seconds
+        backend.budget.apply_to(agent)
         emit({"type": "model_started"})
         res1 = agent.run_conversation(stage1_prompt)
         _clear_agent_interrupt(agent)
@@ -1022,8 +1005,7 @@ def run_voice_turn(agent, backend, payload, emit):
             followup_context=payload.get("followup_context", ""),
         )
         agent.reasoning_config = {"enabled": True, "effort": "low"} if use_reasoning else {"enabled": False}
-        agent.max_iterations = backend.max_iterations
-        agent.run_budget_seconds = backend.run_budget_seconds
+        backend.budget.apply_to(agent)
 
         stage2_text = ""
         s2_reason = "empty_answer"
@@ -1052,8 +1034,7 @@ def run_voice_turn(agent, backend, payload, emit):
                 _clear_agent_interrupt(agent)
                 recovery_prompt = backend.prepare_stage2_recovery(stage1_text, missing_slots=missing_slots)
                 agent.reasoning_config = {"enabled": False}
-                agent.max_iterations = 1
-                agent.run_budget_seconds = 10
+                backend.budget.apply_to(agent)
                 rec = agent.run_conversation(recovery_prompt)
                 rec_raw = rec.get("final_response") if isinstance(rec, dict) else None
                 if isinstance(rec_raw, str) and not rec.get("failed") and not rec.get("partial"):
@@ -1114,7 +1095,7 @@ def main():
         agent = AIAgent(model=settings["model"], provider="custom", requested_provider="custom",
                          api_mode="chat_completions", base_url=settings["base_url"], api_key=settings["api_key"],
                          enabled_toolsets=["voice"], reasoning_config={"enabled": False},
-                         max_iterations=VOICE_MAX_ITERATIONS, run_budget_seconds=LEGACY_RUN_BUDGET, quiet_mode=True,
+                         max_iterations=SINGLE.max_iterations, run_budget_seconds=SINGLE.run_budget_seconds, quiet_mode=True,
                          save_trajectories=False, verbose_logging=False, skip_context_files=True,
                          load_soul_identity=False, skip_memory=True, skip_background_review=True,
                          session_db=None, checkpoints_enabled=False, platform="cli",

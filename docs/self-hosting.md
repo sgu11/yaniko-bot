@@ -24,6 +24,26 @@ protected files for systemd `LoadCredential` and expose each credential only to
 its owning service. Endpoint variables belong to the host-side service
 environment. The Hermes container uses the Unix proxy instead of provider keys.
 
+The web broker sends one SearXNG request per query with `google cse`, `naver`,
+`yahoo`, and `duckduckgo` selected. SearXNG queries eligible engines in parallel
+and merges the results. The broker requests a four-second SearXNG deadline and
+reports individual engine errors alongside any usable results.
+
+The host-side broker uses the existing LiteLLM credential to call
+`/v1/search/deepseek-search`. Grant that search tool to the bot's virtual key.
+The native provider asks for supplemental results when SearXNG fails, returns
+no usable links, or misses a domain explicitly requested with `site:`. The
+proxy permits one request per registered turn. A call uses at most two seconds
+of the remaining search budget, requests at most five results, and sends only
+the search terms (up to 128 characters). Firecrawl handles page extraction.
+Supplement diagnostics record the trigger, status, result count and duration.
+
+To enable `/model banana`, register `google/gemini-nano-banana-3` on LiteLLM with
+the upstream model `gemini/gemini-nano-banana-3` and the gateway's Gemini
+credential. The bot's LiteLLM key needs access to that model on
+`/v1/images/generations` and `/v1/images/edits`. Verify both routes with synthetic
+images before enabling the profile. [LiteLLM model reference](https://models.litellm.ai/models/gemini-nano-banana-3).
+
 Private deployment topology, provisioning, access, artifact transfer, acceptance,
 and rollback live in the **external operator runbook**. Drain before stopping the
 gateway, verify all workers are idle with no resident cleanup or lock pending,
@@ -39,27 +59,63 @@ rollback point.
 
 ## Local verification
 
-Run from the repository root:
+Run these checks from the repository root and review any generated guide changes.
 
 ```sh
-python3 scripts/verify_docs.py
-python3 scripts/verify_docs.py --public-tree
 python3 scripts/bot-guide.py build
-PYTHONPATH=tests python3 -m unittest -v test_yaniko_verify_docs
+python3 scripts/verify_docs.py
 git diff --check
 ```
+
+For an exported tree, run `python3 scripts/verify_docs.py --public-tree` inside the export.
 
 For runtime unit tests, use an isolated Python environment with `aiohttp` and
 `discord.py`. Stock chart tests use Pillow and GNU Unifont (`unifont.otf`),
 which must be discoverable by Pillow on the test host.
-Unix peer-credential checks require Linux `SO_PEERCRED`. Use named tests for
-ordinary edits, and use the full pattern `test_yaniko*.py` when verifying a
-cross-cutting change.
+Unix peer-credential checks require Linux `SO_PEERCRED`. Select named tests and synthetic checks for the affected boundary.
 
 ```sh
 PYTHONPATH=tests python3 -m unittest -v test_yaniko_topic_router.TopicRouterTests.test_relay_admission_through_send
 python3 tests/e2e_web_broker.py --source .
+python3 tests/e2e_conversation_policy.py
 ```
 
 The synthetic web broker check uses Unix request framing and stubbed upstream
 replies. It exercises search, extraction, and rejection boundaries locally.
+
+### Responses completion diagnostics
+
+The model proxy records one `model_responses_attempt` event per text Responses
+attempt. It includes the requested and attempted model routes, forwarded output
+cap and effort, upstream HTTP status, terminal event and status, recognized
+incomplete reason, reported cap and usage when supplied, and the proxy's
+disposition. Calls within a registered turn share a hash-derived `turn_tag`.
+The event contains operational metadata only. Match its `turn_tag` to
+`resident_turn` and the relay’s `turn_tags` list. Each worker attempt has
+its own tag. The relay records the requested policy and follow-up relation.
+The worker reports the effective policy, evidence and duplicate counts, and
+whether synthesis recovered an answer. The existing single-channel history
+retains tags and delivery status alongside recorded turns for the same 48 hours.
+
+Ember quick turns allow 105 seconds for the initial run, leaving 40 seconds
+inside the runner deadline for interruption and recovery. Text-only Ember
+calls keep the profile's low effort because disabled reasoning serializes to
+an unsupported `none`. If tool replay times out or returns HTTP 400 after
+evidence was collected, the runner can synthesize once without repeating
+the searches. Failed synthesis also emits evidence counts for diagnosis.
+
+When Hermes exhausts its Responses continuations after research, the runner can
+make one fresh synthesis call with the captured evidence and the remaining turn
+budget. A turn that still has no usable answer follows the `partial_response`
+failure path.
+
+The [synthetic probe](../tests/e2e_responses_terminal.py) compares native
+tool-result replay with a fresh synthesis of the same evidence through the
+operator Unix socket. Run it on the proxy host with socket access. Use
+`--profile sol` for a second model or `--output-cap 64` for a deliberately
+short final-synthesis budget. Inspect the returned model before interpreting a
+result. The probe prints metadata and checks for the two fixture findings.
+
+```sh
+python3 tests/e2e_responses_terminal.py --profile ember
+```

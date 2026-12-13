@@ -1,4 +1,4 @@
-"""Unit tests for voice-agent budgets, Exa fallback, progressive S3* handoff, and output guards."""
+"""Unit tests for voice-agent budgets, Exa fallback, progressive handoff, and output guards."""
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 from pathlib import Path
@@ -20,8 +20,8 @@ class FakeAgent:
     def __init__(self, handler):
         self.handler = handler
         self.reasoning_config = {"enabled": False}
-        self.max_iterations = va.VOICE_MAX_ITERATIONS
-        self.run_budget_seconds = va.LEGACY_RUN_BUDGET
+        self.max_iterations = va.SINGLE.max_iterations
+        self.run_budget_seconds = va.SINGLE.run_budget_seconds
         self.interrupt_calls = []
         self.clear_calls = []
         self.seen_configs = []
@@ -61,7 +61,7 @@ class VoiceAgentTests(unittest.TestCase):
 
         search_ok = {"success": True, "data": {"web": [{"url": "https://tailscale.com/kb/1"}]}}
         with patch.object(va.web_broker, "broker", return_value=search_ok):
-            for _ in range(va.VOICE_SEARCH_LIMIT):
+            for _ in range(va.SINGLE.searches):
                 res = tools_backend.search({"query": "tailscale derp"})
                 self.assertTrue(res["success"])
             limited = tools_backend.search({"query": "extra"})
@@ -93,7 +93,7 @@ class VoiceAgentTests(unittest.TestCase):
         self.assertEqual(tools_backend.filter_tools(schemas), [])
 
         tools_backend.turn("후속", [])
-        now[0] += va.VOICE_RESEARCH_WINDOW + 0.1
+        now[0] += va.SINGLE.window_seconds + 0.1
         self.assertEqual(tools_backend.filter_tools(schemas), [])
         self.assertEqual(tools_backend.search({"query": "late"})["note"], va.web_broker.LIMIT_NOTE)
 
@@ -227,7 +227,7 @@ class VoiceAgentTests(unittest.TestCase):
 
         backend.turn("아이코스 테리아 한국과 일본 면세점 가격 비교해줘", [], stream_segments=True)
         self.assertTrue(backend.is_complex)
-        self.assertEqual(backend.remaining, {"search": va.STAGE1_COMPLEX_SEARCH_LIMIT, "extract": va.STAGE1_COMPLEX_EXTRACT_LIMIT})
+        self.assertEqual(backend.remaining, {"search": 2, "extract": 1})
         self.assertEqual(backend.continue_deep_research({"spoken_prefix": "확인된 내용" * 15, "missing_slots": ["한국 가격"]})["error"], "search_first")
 
         prefix_good = (
@@ -258,6 +258,7 @@ class VoiceAgentTests(unittest.TestCase):
             s2_tools = [t["function"]["name"] for t in backend.filter_tools(schemas)]
             self.assertNotIn("continue_deep_research", s2_tools)
             self.assertIn("https://jp-dutyfree.example/terea", backend.sources)
+            self.assertEqual((agent_obj.max_iterations, agent_obj.run_budget_seconds), (6, 30))
             self.assertFalse(backend.fast_extract)
             self.assertEqual(prompt_data["already_spoken"], prefix_good)
             self.assertIn("인천공항 면세점 테리아 가격", prompt_data["missing_slots"])
@@ -277,8 +278,8 @@ class VoiceAgentTests(unittest.TestCase):
         self.assertEqual(agent.seen_configs[0]["reasoning_config"], {"enabled": False})
         self.assertEqual(agent.seen_configs[1]["reasoning_config"], {"enabled": True, "effort": "low"})
         self.assertEqual(agent.reasoning_config, {"enabled": False})
-        self.assertEqual(agent.max_iterations, va.VOICE_MAX_ITERATIONS)
-        self.assertEqual(agent.run_budget_seconds, va.LEGACY_RUN_BUDGET)
+        self.assertEqual(agent.max_iterations, va.SINGLE.max_iterations)
+        self.assertEqual(agent.run_budget_seconds, va.SINGLE.run_budget_seconds)
         self.assertGreaterEqual(len(agent.clear_calls), 3)
 
     def test_safety_net_partial_escalation_selective_reasoning_off_and_dsml_fallback(self):
@@ -345,7 +346,7 @@ class VoiceAgentTests(unittest.TestCase):
             {"type": "function", "function": {"name": "continue_deep_research"}},
         ]
         backend.turn("아이코스 테리아 한국과 일본 면세점 가격 비교해줘", [], stream_segments=True)
-        self.assertEqual(backend.max_iterations, va.STAGE1_COMPLEX_MAX_ITERATIONS)
+        self.assertEqual(backend.budget.max_iterations, 4)
         backend.filter_tools(schemas)
         with patch.object(va.web_broker, "broker", return_value={
             "success": True, "data": {"web": [{"url": "https://example.com/1", "title": "t", "description": "d"}]},
@@ -382,6 +383,7 @@ class VoiceAgentTests(unittest.TestCase):
                 rec_backend.continue_deep_research({"spoken_prefix": prefix, "missing_slots": ["인천공항 면세점 가격"]})
                 return {"final_response": "", "partial": True}
             if prompt_data.get("recovery"):
+                self.assertEqual((agent_obj.max_iterations, agent_obj.run_budget_seconds), (1, 10))
                 self.assertTrue(rec_backend.force_no_tools)
                 self.assertEqual(rec_backend.filter_tools(schemas), [])
                 return {"final_response": "인천공항 면세점은 보루당 44달러로 약 6만 3천 원이어서 일본 면세점이 8천 원가량 저렴해요."}
@@ -402,6 +404,7 @@ class VoiceAgentTests(unittest.TestCase):
         backend = va.VoiceTools(events.append)
 
         def fake_handler(agent_obj, prompt_data):
+            self.assertEqual((agent_obj.max_iterations, agent_obj.run_budget_seconds), (4, 20))
             return {"final_response": "오늘 저녁은 따뜻한 김치찌개 어떠세요?"}
 
         agent = FakeAgent(fake_handler)

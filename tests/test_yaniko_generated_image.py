@@ -81,8 +81,9 @@ class GeneratedImageTests(unittest.TestCase):
             self.assertEqual(g.generate({'prompt': 'translate', 'source_image': 1})['error_category'],
                              'current_attachment_required')
             self.assertEqual(conn.request.call_count, 1)
-        self.assertEqual(json.loads(g.provider_prompt({'prompt': 'translate'}, editing=True))['render_rule'],
-                         g.EDIT_RENDER_RULE)
+        instructions = json.loads(g.provider_prompt({'prompt': 'translate'}, editing=True))
+        self.assertEqual(instructions['render_rule'], g.EDIT_RENDER_RULE)
+        self.assertNotIn('artifact_rule', instructions)
 
     def test_failed_generation_is_not_retried(self):
         g.begin_turn()
@@ -266,7 +267,9 @@ class ImageProxyTests(unittest.TestCase):
         self.assertEqual(sent['size'], '1024x1024')
         self.assertEqual(sent['quality'], 'low')
         self.assertEqual(sent['n'], 1)
-        self.assertEqual(json.loads(sent['prompt'])['render_rule'], g.DEFAULT_RENDER_RULE)
+        self.assertEqual(json.loads(sent['prompt']), {'prompt': 'circle', 'artifact_rule': g.ARTIFACT_RULE,
+                                                      'anatomy_rule': g.ANATOMY_RULE,
+                                                      'negative_rule': g.NEGATIVE_ANATOMY_RULE})
         self.assertEqual(args[3]['Authorization'], 'Bearer fixture-litellm-key')
         self.assertEqual(set(json.loads(raw)), {'data'})
         ledger = next(Path(self.temp.name).glob('usage-*.jsonl')).read_text()

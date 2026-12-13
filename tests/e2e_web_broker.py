@@ -56,6 +56,9 @@ def main():
                 return {'results': [], 'unresponsive_engines': []}
             if 'engine-error' in path:
                 return {'results': [], 'unresponsive_engines': [['google cse', 'CAPTCHA']]}
+            if 'partial-search' in path:
+                return {'results': [dict(hit, engines=['yahoo', 'duckduckgo'])],
+                        'unresponsive_engines': [['naver', 'timeout']]}
             if 'http-error' in path:
                 raise web.WebError('upstream_http', 429)
             return {'results': [hit], 'unresponsive_engines': []}
@@ -103,13 +106,13 @@ def main():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
 
-        def request(endpoint, value, *, split=False, expected=200, incomplete=False, extra=b''):
+        def request(endpoint, value, *, split=False, expected=200, incomplete=False, extra=b'', prefix=b''):
             body = json.dumps(value, ensure_ascii=False).encode()
             before = len(observed)
             with socket.socket(socket.AF_UNIX) as client:
                 client.settimeout(5)
                 client.connect(temp + '/proxy.sock')
-                header = (f'POST {endpoint} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n'
+                header = prefix + (f'POST {endpoint} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n'
                           f'Content-Length: {len(body)}\r\nConnection: close\r\n').encode() + extra + b'\r\n'
                 if split:
                     client.sendall(header)
@@ -132,15 +135,108 @@ def main():
             data = request('/v1/web/search', {'query': '한국 일반용 전기요금', 'limit': 5}, split=True)
             assert data['success'] and data['data']['web'][0]['engines'] == ['google cse']
             assert 'language=ko-KR' in observed[-1][2]
-            assert 'engines=google+cse%2Cnaver' in observed[-1][2]
+            assert 'engines=google+cse%2Cnaver%2Cyahoo%2Cduckduckgo' in observed[-1][2]
             assert data['data']['web'][0]['published_at'] is None
             assert data['data']['web'][0]['date_source'] == 'unavailable'
+            data = request('/v1/web/search', {'query': 'partial-search', 'limit': 5})
+            assert data['success'] and data['data']['web'][0]['engines'] == ['yahoo', 'duckduckgo']
+            assert data['metadata']['engine_errors'] == [{'engine': 'naver', 'reason': 'timeout'}]
             data = request('/v1/web/search', {'query': 'http-error', 'limit': 5})
             assert data['error_category'] == 'upstream_http' and data['upstream_status'] == 429
             data = request('/v1/web/search', {'query': 'no-results', 'limit': 5})
             assert data['success'] and data['metadata']['outcome'] == 'no_results'
             data = request('/v1/web/search', {'query': 'engine-error', 'limit': 5})
             assert not data['success'] and data['error_category'] == 'engines_unavailable'
+            supplement = {'query': 'Python TaskGroup', 'limit': 5, 'reason': 'source_gap', 'timeout_ms': 1200}
+            turn = 'a' * 32
+            prefix = b'HERMES-TURN ' + turn.encode() + b'\r\n'
+            assert server.register_usage_turn(turn, 'other')
+            server.litellm_credential = 'synthetic-key'
+            with patch.object(proxy.http.client, 'HTTPSConnection') as https:
+                connection = https.return_value
+                connection.sock = None
+                connection.getresponse.return_value = proxy.BufferedResponse(200, 'application/json', json.dumps({
+                    'results': [{'url': 'http://127.0.0.1/', 'title': 'private'},
+                                {'url': 'https://docs.python.org/3/library/asyncio-task.html',
+                                 'title': 'TaskGroup', 'snippet': 'Structured concurrency', 'date': '2026-12-01'}]}).encode())
+                request('/v1/web/search-supplement', supplement, expected=429)
+                request('/v1/web/search-supplement', {**supplement, 'query': 'x' * 129}, expected=400, prefix=prefix)
+                data = request('/v1/web/search-supplement', supplement, prefix=prefix)
+                assert data['success'] and len(data['data']['web']) == 1
+                assert data['data']['web'][0]['engines'] == ['deepseek']
+                assert data['data']['web'][0]['published_at'] == '2026-12-01'
+                data = request('/v1/web/search-supplement', supplement, expected=429, prefix=prefix)
+                assert data['error_category'] == 'turn_limit'
+                https.assert_called_once_with(proxy.LITELLM_HOST, timeout=1.2)
+                method, route, body, headers = connection.request.call_args.args
+                assert (method, route) == ('POST', '/v1/search/deepseek-search')
+                assert json.loads(body) == {'query': 'Python TaskGroup', 'max_results': 5, 'need_content': False}
+                assert headers['Authorization'] == 'Bearer synthetic-key'
+            server.release_usage_turn(turn)
+            review = {'query': '전기요금', 'limit': 3, 'review': True}
+            request('/v1/web/search', {**review, 'review': 1}, expected=400)
+            request('/v1/web/search', {**review, 'documents': ['untrusted']}, expected=400)
+            with patch.object(proxy.http.client, 'HTTPSConnection') as https:
+                conn = https.return_value
+                conn.sock = None
+                conn.getresponse.side_effect = [
+                    proxy.BufferedResponse(200, 'application/json', json.dumps({
+                        'model': 'jev-1.14', 'answers': {
+                            '0': {'type': 'noul', 'noul': 0.9}, 'enough': {'type': 'noul', 'noul': 0.2}}
+                    }).encode()),
+                    proxy.BufferedResponse(200, 'application/json', json.dumps({'results': [
+                        {'url': 'http://127.0.0.1/', 'content': 'untrusted'},
+                        {'url': 'https://example.org/rates', 'title': '조건', 'content': '주말 요금'}
+                    ]}).encode()),
+                ]
+                assert not request('/v1/web/search', review)['metadata'].get('review')
+                assert server.register_usage_turn(turn, 'other')
+                data = request('/v1/web/search', review, prefix=prefix)
+                assert data['metadata']['review'] == {'judged': True, 'gap': True, 'supplemented': True, 'reads': 1}
+                assert [r['source_excerpt'][:2] for r in data['data']['web']] == ['일반', '주말']
+                assert [c.args[1] for c in conn.request.call_args_list] == ['/v1/systemone', '/v1/search/deepseek-search']
+                judge, extra = [json.loads(c.args[2]) for c in conn.request.call_args_list]
+                assert judge['model'] == web.JEV_MODEL and set(judge['questions']) == {'0', 'enough'}
+                assert '일반용' in judge['state'] and extra['need_content'] is True
+                assert not request('/v1/web/search', review, prefix=prefix)['metadata'].get('review')
+                request('/v1/web/search-supplement', supplement, expected=429, prefix=prefix)
+                assert conn.request.call_count == 2
+                server.release_usage_turn(turn)
+                assert server.register_usage_turn(turn, 'other')
+                conn.getresponse.side_effect = TimeoutError()
+                data = request('/v1/web/search', review, prefix=prefix)
+                assert not data['metadata']['review']['judged'] and data['data']['web'][0]['source_excerpt']
+                server.release_usage_turn(turn)
+            batch = {'query': 'Python TaskGroup 공식', 'limit': 3, 'prefetch': True}
+            request('/v1/web/search', batch, expected=429)
+            request('/v1/web/search', {**batch, 'query': 'https://example.com/'}, expected=400)
+            request('/v1/web/search', {**batch, 'review': True}, expected=400)
+            with patch.object(proxy.http.client, 'HTTPSConnection') as https:
+                conn = https.return_value
+                conn.sock = None
+                conn.getresponse.side_effect = [
+                    proxy.BufferedResponse(200, 'application/json', json.dumps({
+                        'model': web.PLANNER_MODEL, 'choices': [{'finish_reason': 'stop', 'message': {
+                            'content': json.dumps({'queries': ['Python task groups', 'http://localhost/']})}}]
+                    }).encode()),
+                    proxy.BufferedResponse(200, 'application/json', json.dumps({
+                        'model': 'jev-1.14', 'answers': {
+                            '0': {'type': 'noul', 'noul': 0.9}, 'enough': {'type': 'noul', 'noul': 0.9}}
+                    }).encode()),
+                ]
+                assert server.register_usage_turn(turn, 'other')
+                data = request('/v1/web/search', batch, prefix=prefix)
+                assert data['metadata']['searches'] == 2 and data['metadata']['review']['judged']
+                assert data['data']['web'][0]['source_excerpt']
+                assert [c.args[1] for c in conn.request.call_args_list] == ['/v1/chat/completions', '/v1/systemone']
+                assert json.loads(conn.request.call_args_list[0].args[2])['thinking'] == {'type': 'disabled'}
+                request('/v1/web/search', batch, expected=429, prefix=prefix)
+                server.release_usage_turn(turn)
+                assert server.register_usage_turn(turn, 'other')
+                conn.getresponse.side_effect = TimeoutError()
+                data = request('/v1/web/search', batch, prefix=prefix)
+                assert data['metadata']['searches'] == 1 and data['data']['web'][0]['source_excerpt']
+                server.release_usage_turn(turn)
             for value in ({'query': 'x', 'limit': 5, 'host': 'localhost'}, {'query': 'x', 'limit': True}, {'query': '', 'limit': 5}):
                 request('/v1/web/search', value, expected=400)
             for url in ('http://127.0.0.1/', 'http://169.254.169.254/', 'http://100.64.0.1/',
@@ -213,7 +309,7 @@ def main():
             server.web_calls.extend([__import__('time').monotonic()] * proxy.WEB_REQUESTS_PER_HOUR)
             request('/v1/web/search', {'query': 'x', 'limit': 5}, expected=429)
             print(json.dumps({'passed': True, 'contracts': ['fragmented_utf8', 'fixed_engines', 'normal_empty',
-                  'engine_failure', 'fetch_markdown', 'thin_spa_retry', 'thin_flag', 'retry_failure_preserved',
+                  'engine_failure', 'registered_turn_supplement', 'parallel_prefetch', 'fetch_markdown', 'thin_spa_retry', 'thin_flag', 'retry_failure_preserved',
                   'source_failure_no_retry', 'retry_budget', 'binary_content_rejected', 'unreadable_content_rejected',
                   'parsed_pdf_preserved', 'long_unicode_envelope', 'truncation_disclosed',
                   'public_urls', 'dns_private', 'framing', 'independent_eight_search_and_extract_slots', 'hourly_budget']}))

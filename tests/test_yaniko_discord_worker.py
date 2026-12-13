@@ -262,8 +262,19 @@ class ResidentTests(unittest.TestCase):
 
 
 class StoredModelTests(unittest.TestCase):
+    def test_astra_uses_openai_responses_and_survives_restart(self):
+        profile = w.PROFILES['astra']
+        self.assertEqual((profile['model'], profile['api_model'], profile['path']),
+                         ('gpt-6.3-astra', 'openai/gpt-6.3-astra', '/v1/responses'))
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {'STATE_DIRECTORY': directory}):
+            with w.Server(str(Path(directory) / 'first.sock'), w.Handler) as server:
+                server.select_model('astra')
+            with w.Server(str(Path(directory) / 'second.sock'), w.Handler) as server:
+                self.assertEqual(server.profile, 'astra')
+
+
     def test_retired_models_restore_default_and_cannot_be_selected(self):
-        for alias in ('terra', 'astra', 'grok', 'grok-fast', 'sonnet', 'carbon', 'hy4-flash', 'haiku', 'minimax'):
+        for alias in ('terra', 'grok', 'grok-fast', 'sonnet', 'carbon', 'hy4-flash', 'haiku', 'minimax'):
             with self.subTest(alias=alias), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / 'model.json'
                 state = {'profile': alias, 'default': w.selected_profile()['name']}

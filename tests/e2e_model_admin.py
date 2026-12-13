@@ -48,34 +48,47 @@ async def main():
     if not relay.MODEL_ADMIN_ID:
         relay.MODEL_ADMIN_ID = 10000000000000099
     other = 10000000000000009
-    assert '모델' in await command('/model', other)
+    assert '`/model ember`' in await command('/model', other)
     calls.clear()
     assert '관리자' in await command('/model sol', other)
     assert '관리자' in await command('/model sunburst', other)
+    assert '관리자' in await command('/model banana', other)
+    assert '관리자' in await command('/model ember', other)
     assert not calls and selected == {'conversation': 'luna', 'image': 'flare'}
     assert 'gpt-6.2-sol' in await command('/model sol', relay.MODEL_ADMIN_ID)
     assert 'sunburst' in (await command('/model sunburst', relay.MODEL_ADMIN_ID)).lower()
+    assert 'gemini-nano-banana-3' in await command('/model banana', relay.MODEL_ADMIN_ID)
     before = list(calls)
     for user in (other, relay.MODEL_ADMIN_ID):
         assert '일회성' in await command('/model opus 질문', user)
         assert '일회성' in await command('/model sol fast 질문', user)
-    assert calls == before and selected == {'conversation': 'sol', 'image': 'sunburst'}
+    assert calls == before and selected == {'conversation': 'sol', 'image': 'banana'}
     assert 'priority' in (await command('/model sol fast', relay.MODEL_ADMIN_ID)).lower() or selected['conversation'] == 'sol-fast'
     assert selected['conversation'] == 'sol-fast'
+    assert '관리자' in await command('/model astra fast', other)
+    for command_text in ('/model astra fast', '/model astra-fast'):
+        assert 'gpt-6.3-astra-fast' in await command(command_text, relay.MODEL_ADMIN_ID)
+        assert selected['conversation'] == 'astra-fast'
+        assert 'openai/gpt-6.3-astra (Fast)' in await command('/model', other)
     assert '관리자' in await command('/model sol ultrafast', other)
     await command('/model sol ultrafast', relay.MODEL_ADMIN_ID)
     assert selected['conversation'] == 'sol-ultrafast'
-    assert 'gpt-6.2-sol-ultrafast' in await command('/model', other)
+    status = await command('/model', other)
+    assert PROFILES['sol-ultrafast']['api_model'] in status
+    assert 'google/gemini-nano-banana-3' in status
     for invalid in ('/model sol ultrafast 이번만', '/model luna ultrafast'):
         assert await command(invalid, relay.MODEL_ADMIN_ID) == relay.MODEL_HELP
-    for alias in ('neon', 'carbon', 'argon', 'hydrogen'):
+    for alias in ('neon', 'argon', 'hydrogen'):
         expected = 'google/gemini-4-' + alias
         assert PROFILES[alias]['model'] == expected
         before = list(calls)
         assert '관리자' in await command('/model ' + alias, other)
         assert calls == before
         assert expected in await command('/model ' + alias, relay.MODEL_ADMIN_ID)
-        assert selected['conversation'] == alias and selected['image'] == 'sunburst'
+        assert selected['conversation'] == alias and selected['image'] == 'banana'
+    assert 'muse-ember-1.1-free' in await command('/model ember', relay.MODEL_ADMIN_ID)
+    assert selected['conversation'] == 'ember' and selected['image'] == 'banana'
+    assert 'opencode-go/muse-ember-1.1-free' in await command('/model', other)
     print('relay model policy: read, admin changes, deny and one-shot rejection passed')
 
 asyncio.run(main())

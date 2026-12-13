@@ -1,10 +1,12 @@
 """Unix proxy -> image normalization -> pinned discord.File; stub network only.
 
-Oracle pinned Python. --live uses synthetic source art through CPA, never Discord.
+Oracle pinned Python. --live uses synthetic source art through LiteLLM, never Discord.
 """
 import argparse
 import asyncio
 import base64
+from email import policy
+from email.parser import BytesParser
 import http.client
 import importlib.util
 import io
@@ -95,8 +97,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='transparency-e2e-') as temp:
         server = proxy.Server(temp + '/proxy.sock', proxy.Handler)
         server.slots = threading.BoundedSemaphore(2)
-        server.image_credential = (Path('/run/credentials/yaniko-bot-model-proxy.service/cpa-key').read_text().strip()
-                                   if args.live else 'synthetic')
+        server.ledger_dir = temp
+        server.litellm_credential = (Path('/run/credentials/yaniko-bot-model-proxy.service/litellm-key').read_text().strip()
+                                     if args.live else 'synthetic')
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
 
@@ -123,9 +126,9 @@ def main():
             assert await g.send_image(Channel(), '합성 점검', image)
 
         try:
-            cases = [('grok-imagine', 'flare', False), ('flare', 'flare', False), ('sunburst', 'sunburst', False), ('flare', 'sunburst', True)]
-            if args.live:
-                cases = [('grok-imagine', 'flare', False), ('sunburst', 'sunburst', False)]
+            cases = [('flare', 'flare', False), ('sunburst', 'sunburst', False), ('banana', 'banana', False)]
+            if not args.live:
+                cases.append(('flare', 'sunburst', True))
             for selected, served, fail_primary in cases:
                 wires = []
                 def upstream(host, **kwargs):
@@ -140,11 +143,17 @@ def main():
                         connection.getresponse.return_value = response
                     original = connection.request
                     def inspect(method, endpoint, body, headers):
-                        value = json.loads(body)
-                        assert value['background'] == 'transparent' and value['output_format'] == 'png'
                         expected = selected if fail_primary and not wires else served
-                        assert value['model'] == image_profiles.IMAGE_PROFILES[expected]['model']
-                        assert endpoint == '/v1/images/edits' and 'images' in value
+                        mime = f'Content-Type: {headers["Content-Type"]}\r\n\r\n'.encode()
+                        form = BytesParser(policy=policy.default).parsebytes(mime + body)
+                        value = {part.get_param('name', header='Content-Disposition'): part.get_content()
+                                 for part in form.iter_parts()}
+                        if expected == 'banana':
+                            assert json.loads(value['imageConfig']) == {'background': 'TRANSPARENT'}
+                        else:
+                            assert value['background'] == 'transparent' and value['output_format'] == 'png'
+                        assert value['model'] == image_profiles.IMAGE_PROFILES[expected]['api_model']
+                        assert endpoint == '/v1/images/edits' and value['image'] == g.validate_image(attachment)
                         wires.append(value['model'])
                         return original(method, endpoint, body, headers)
                     connection.request = inspect

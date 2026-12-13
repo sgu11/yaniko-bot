@@ -29,7 +29,8 @@ class WhalechanTriggerTests(unittest.TestCase):
         self.assertIn('딥시크쨩이 밥 먹는 모습', body['prompt'])
         self.assertIn('whale-fin girl', body['prompt'])
         self.assertIn('whale tail', body['prompt'])
-        self.assertEqual(body['render_rule'], g.DEFAULT_RENDER_RULE)
+        self.assertIn(g.WHALECHAN_STYLE_BLOCK, body['prompt'])
+        self.assertNotIn('render_rule', body)
 
     def test_provider_prompt_preserves_custom_render_style(self):
         body = json.loads(g.provider_prompt(

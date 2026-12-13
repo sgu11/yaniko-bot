@@ -37,10 +37,10 @@ def synthetic(code,model=None,text='42'):
 
 with tempfile.TemporaryDirectory(prefix='hermes-gpt-fallback-') as tmp:
     server=p.Server(tmp+'/proxy.sock',p.Handler);server.slots=threading.BoundedSemaphore(2)
-    server.litellm_credential='synthetic-litellm';server.image_credential='synthetic-cpa';server.opencode_credential='synthetic-go';server.credential='synthetic-go'
+    server.litellm_credential='synthetic-litellm';server.image_credential='synthetic-cpa'
     if live:
         creds=Path('/run/credentials/yaniko-bot-model-proxy.service')
-        server.opencode_credential=(creds/'opencode-key').read_text().strip()
+        server.litellm_credential=(creds/'litellm-key').read_text().strip()
     worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
     real_https=http.client.HTTPSConnection
     def request(model, effort='low'):
@@ -66,39 +66,42 @@ with tempfile.TemporaryDirectory(prefix='hermes-gpt-fallback-') as tmp:
         print('PASS: tool-free image route allows only Hydrogen and never repeats an attempt')
         if '--image-text-only' in sys.argv:
             sys.exit(0)
-        for alias in ('luna','sol','terra','astra','luna-fast','sol-fast','sol-ultrafast'):
+        for alias in ('luna','sol','astra','astra-fast','luna-fast','sol-fast','sol-ultrafast'):
             requested=model_profiles.PROFILES[alias]['model'];attempts=[];wire=[]
             # CPython HTTPSConnection.__init__ resolves its class by module name in super().
-            live_conn=real_https('opencode.ai',timeout=90) if live else None
+            live_conn=real_https(model_profiles.LITELLM_HOST,timeout=90) if live else None
             def factory(host,**kwargs):
                 attempts.append(host)
                 if len(attempts)==1:return synthetic(503)
-                assert host=='opencode.ai'
-                conn=live_conn if live else synthetic(200,model_profiles.PROFILES['muse']['model'])
+                assert host==model_profiles.LITELLM_HOST
+                conn=live_conn if live else synthetic(200,model_profiles.PROFILES['muse']['api_model'])
                 send=conn.request
                 def checked(method,path,body,headers):
                     value=json.loads(body)
-                    assert path=='/zen/go/v1/responses' and value['model']==model_profiles.PROFILES['muse']['model']
+                    assert path=='/v1/responses' and value['model']==model_profiles.PROFILES['muse']['api_model']
                     assert value['reasoning']=={'effort':'low'} and 'service_tier' not in value
-                    assert headers['Authorization']=='Bearer '+server.opencode_credential
-                    assert headers['User-Agent'].startswith('Hermes/') and headers['x-opencode-session'].startswith('hermes-fallback-')
+                    assert headers['Authorization']=='Bearer '+server.litellm_credential
+                    assert headers['User-Agent'].startswith('Hermes/') and value['session_id'].startswith('hermes-fallback-')
                     wire.append(True);return send(method,path,body,headers)
                 conn.request=checked;return conn
             with patch.object(p.http.client,'HTTPSConnection',side_effect=factory),patch.object(p,'record_usage',return_value=True) as usage:
                 status,result=request(requested)
-            assert status==200 and result['model']==model_profiles.PROFILES['muse']['model'] and result['status']=='completed'
+            assert status==200 and result['model']==model_profiles.PROFILES['muse']['api_model'] and result['status']=='completed'
             assert len(attempts)==2 and wire==[True]
             assert [c.args[1] for c in usage.call_args_list]==[requested,model_profiles.PROFILES['muse']['model']]
             print(json.dumps({'profile':alias,'fallback':result['model'],'completed':True,'attempts':2,'live':live}),flush=True)
-        for alias in ('luna', 'sol', 'terra', 'grok', 'luna-fast', 'sol-fast', 'sol-ultrafast', 'grok-fast'):
+        for alias in ('luna', 'sol', 'astra', 'astra-fast', 'luna-fast', 'sol-fast', 'sol-ultrafast'):
             profile = model_profiles.PROFILES[alias]
             api_model = profile.get('api_model', profile['model'])
-            expected_returned = 'grok-4.7-build' if alias == 'grok' else api_model
+            expected_returned = api_model
             conn = synthetic(200, expected_returned)
             with patch.object(p.http.client, 'HTTPSConnection', return_value=conn), patch.object(p, 'record_usage', return_value=True) as usage:
                 status, result = request(profile['model'], effort='high')
             assert status == 200 and result['model'] == expected_returned
             wire = json.loads(conn.request.call_args.args[2])
+            if alias == 'astra-fast':
+                assert api_model == 'openai/gpt-6.3-astra'
+                assert wire['service_tier'] == 'priority' and wire['reasoning']['effort'] == 'low'
             if alias == 'sol-ultrafast':
                 assert wire['service_tier'] == 'ultrafast' and wire['reasoning']['effort'] == 'low'
             assert wire['model'] == api_model

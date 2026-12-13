@@ -22,7 +22,7 @@ TARGETS = {
     'image': {'config/yaniko/image-profile.json': '/etc/yaniko-bot/image-profile.json'},
 }
 PROFILES = {'model': ('muse', 'deepseek', 'mimo'),
-            'image': ('flare', 'sunburst')}
+            'image': ('flare', 'sunburst', 'banana')}
 RECEIPT_ROOT = Path('/root')
 RUNTIME = Path('/run/user/1003')
 PENDING_NAME = '.yaniko-bot-profile-switch-pending'

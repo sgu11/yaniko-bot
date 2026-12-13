@@ -103,6 +103,9 @@ class Gateway:
         self.context_roots = {}
         self.active = {}
         self.recovering = set()
+        self.fetch_channel = None
+        self.retry_deferred = False
+        self.saving = set()
         self.evicted_completed = 0
         self.relay_factory = relay_factory
         self.features = features
@@ -243,8 +246,56 @@ class Gateway:
                 relay.ready = self.routes[self.context_roots[key]][1].ready
         await self.recover(user, get_channel, channel_type)
 
+    async def replay_deferred(self, stack, questions, user, get_channel, admission):
+        for channel_id, message_id in questions:
+            if not admission.accepting or message_id in self.saving:
+                return False
+            try:
+                channel = get_channel(channel_id)
+                if channel is None and self.fetch_channel is not None:
+                    channel = await self.fetch_channel(channel_id)
+                if channel is None:
+                    return False
+                message = await channel.fetch_message(message_id)
+            except Exception as exc:
+                if getattr(exc, 'status', None) not in (403, 404):
+                    r.safe_log('event_failed')
+                    return False
+                message = None
+            if not admission.accepting:
+                return False
+            if message is not None:
+                route = self.context(message)
+                if route and route[0] == stack and message.id == message_id and message.channel.id == channel_id:
+                    relay = route[1]
+                    if not relay.ready:
+                        return False
+                    completed = any(getattr(reaction, 'me', False) and str(reaction.emoji) in
+                                    (r.SUCCESS_REACTION, r.FAILURE_REACTION)
+                                    for reaction in getattr(message, 'reactions', ()))
+                    if completed or message.author.bot or getattr(message, 'edited_at', None):
+                        relay.seen.append(message_id)
+                    elif message_id not in relay.seen:
+                        await self.handle(message, user.id, user, deferred=True)
+                        if not admission.accepting and message_id not in relay.seen:
+                            return False
+            await asyncio.to_thread(self.features.finish_question, message_id)
+        return True
+
     async def recover(self, user, get_channel, channel_type):
         pending = {}
+        deferred = {}
+        if self.features is not None:
+            self.retry_deferred = False
+            try:
+                rows = await asyncio.to_thread(self.features.deferred_questions)
+            except Exception:
+                self.retry_deferred = True
+                r.safe_log('event_failed')
+                return
+            for stack, channel_id, message_id in rows:
+                deferred.setdefault(stack, []).append((channel_id, message_id))
+                pending.setdefault(stack, [])
         for (_, channel_id), (stack, relay) in self.routes.items():
             if relay.ready and relay.accepting and not relay.catchup_done:
                 channel = get_channel(channel_id)
@@ -253,12 +304,25 @@ class Gateway:
 
         async def replay(stack, routes):
             if stack in self.recovering:
+                if stack in deferred:
+                    self.retry_deferred = True
                 return
             self.recovering.add(stack)
-            admission = routes[0][1].admission
+            admission = next((pool for (_, number), pool in self.groups.items() if number == stack), None)
+            if admission is None or not admission.accepting:
+                self.recovering.remove(stack)
+                return
             admission.fast_active += 1
             token = r._worker_socket.set(worker_path(stack))
             try:
+                try:
+                    if not await self.replay_deferred(stack, deferred.get(stack, ()), user, get_channel, admission):
+                        self.retry_deferred = True
+                        return
+                except Exception:
+                    self.retry_deferred = True
+                    r.safe_log('event_failed')
+                    return
                 for channel, relay in routes:
                     if relay.ready and relay.accepting and not relay.catchup_done:
                         try:
@@ -304,7 +368,9 @@ class Gateway:
             if resumed and resume_recovery is not None:
                 await resume_recovery()
 
-    async def handle(self, message, bot, user):
+    async def handle(self, message, bot, user, *, deferred=False):
+        if message.id in self.saving:
+            return
         selected = self.context(message)
         if selected is None:
             return
@@ -318,12 +384,25 @@ class Gateway:
             return
         token = r._worker_socket.set(worker_path(stack))
         self.active[relay] = self.active.get(relay, 0) + 1
+        saving = not relay.accepting and self.features is not None and not deferred
+        if saving:
+            self.saving.add(message.id)
         try:
             send, send_file, activity, signal = relay.sender(user, message)
             forum = (relay.settings.guild_id, relay.settings.channel_id) in self.forum_routes
+            if deferred and signal:
+                await signal('dequeued')
+            if deferred and not relay.accepting:
+                return
             await relay.handle(message, bot, send, send_file=send_file, activity=activity,
-                               signal=signal, require_thread_invocation=forum)
+                               signal=signal, require_thread_invocation=forum,
+                               catchup_from=message.created_at if deferred else None,
+                               defer_question=partial(self.features.defer_question, stack) if self.features else None)
         finally:
+            if saving:
+                self.saving.discard(message.id)
+                if relay.accepting:
+                    self.retry_deferred = True
             self.active[relay] -= 1
             if not self.active[relay]:
                 del self.active[relay]
@@ -374,6 +453,16 @@ def main():
                     if self.user is not None:
                         await gateway.recover(self.user, self.get_channel, discord.TextChannel)
 
+                gateway.fetch_channel = self.fetch_channel
+
+                async def retry_deferred():
+                    while True:
+                        await asyncio.sleep(30)
+                        if gateway.retry_deferred and self.is_ready():
+                            await recover()
+
+                self.maintenance_task = asyncio.create_task(retry_deferred())
+
                 async def control(reader, writer):
                     await gateway.control(reader, writer, recover)
 
@@ -383,6 +472,9 @@ def main():
                     self.stt_cleanup = asyncio.create_task(gateway.stt.cleanup_loop())
 
             async def close(self):
+                if task := getattr(self, 'maintenance_task', None):
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
                 task = getattr(self, 'stt_cleanup', None)
                 if task is not None:
                     task.cancel()

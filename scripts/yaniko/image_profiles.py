@@ -17,6 +17,12 @@ IMAGE_PROFILES = {
                   'credential': LITELLM_CREDENTIAL, 'quality': 'low', 'resolution': '1k',
                   'usd_per_image': 200 * 30 / 1000000,
                   'price_source': 'Legacy GPT low/1K estimate $0.006 retained provisionally; GPT Image 2.6 pricing unverified'},
+    'banana': {'provider': 'litellm', 'model': 'gemini-nano-banana-3',
+               'api_model': 'google/gemini-nano-banana-3', 'api_mode': 'gemini',
+               'host': LITELLM_HOST, 'path': '/v1/images/generations',
+               'credential': LITELLM_CREDENTIAL, 'quality': 'standard', 'resolution': '1k',
+               'usd_per_image': 0.0336,
+               'price_source': 'Google AI Studio 1K image output estimate, excluding input and thinking'},
 }
 
 

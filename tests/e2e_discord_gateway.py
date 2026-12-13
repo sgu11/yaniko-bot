@@ -242,11 +242,77 @@ async def forum_thread(app):
     print('Forum readiness, invocation, scoped history, reply and research passed')
 
 
+async def maintenance(a, b, routes):
+    with tempfile.TemporaryDirectory() as folder:
+        def load():
+            store = gateway.DiscordFeatures(folder)
+            app = gateway.Gateway(a, b, routes, relay_factory=FakeRelay, features=store)
+            for _, relay in app.routes.values():
+                relay.ready = relay.catchup_done = True
+            return app
+
+        user = NS(id=BOT)
+        app = load()
+        pool = app.groups[G1, 1]
+        pool.accepting = False
+        items = [message(G1, C1, '첫 번째 대기 질문', 601), message(G1, THREAD, '두 번째 대기 질문', 602, C3)]
+        async def fetch(identifier):
+            return items[identifier - 601]
+        channels = {event.channel.id: NS(fetch_message=fetch) for event in items}
+        for event in [*items, items[0]]:
+            await app.handle(event, BOT, user)
+        assert [text for _, text in sent] == [r.MAINTENANCE_NOTICE] * 2
+        assert not observed and not app.health()['pending'] and not app.health()['fast_active']
+        assert app.features.deferred_questions() == [(1, C1, 601), (1, THREAD, 602)]
+        app = load()
+        for item in items:
+            item.created_at -= timedelta(minutes=15)
+        await app.recover(user, {}.get, NS)
+        assert app.retry_deferred and not observed
+        await asyncio.gather(*(app.recover(user, channels.get, NS) for _ in range(2)))
+        assert not app.features.deferred_questions()
+        assert len(observed) == 2 and '첫 번째' in observed[0][1] and '두 번째' in observed[1][1]
+        assert all(socket == gateway.worker_path(1) for socket, _ in observed)
+        await app.recover(user, channels.get, NS)
+        assert len(observed) == 2
+        pool = app.groups[G1, 1]
+        pool.accepting = False
+        third = message(G1, C1, '재개 질문', 603)
+        items.append(third)
+        await app.handle(third, BOT, user)
+        pool.accepting = True
+        await app.recover(user, channels.get, NS)
+        assert len(observed) == 3 and '재개 질문' in observed[-1][1]
+        assert not app.features.deferred_questions()
+        pool.accepting = False
+        for number in range(604, 609):
+            event = message(G1, C1, '복구 검증', number)
+            items.append(event)
+            await app.handle(event, BOT, user)
+        items[5].edited_at = datetime.now(timezone.utc)
+        items[6].reactions = [NS(me=True, emoji=r.SUCCESS_REACTION)]
+        async def changed(identifier):
+            if identifier in (604, 605):
+                exc = OSError()
+                exc.status = 403 if identifier == 604 else 404
+                raise exc
+            return await fetch(identifier)
+        channels[C1].fetch_message = changed
+        pool.accepting = True
+        await app.recover(user, channels.get, NS)
+        assert len(observed) == 4 and '복구 검증' in observed[-1][1]
+        assert not app.features.deferred_questions()
+        print('PASS maintenance queue, restart, resume, retry, FIFO, threads, deduplication and access changes')
+
+
 async def main():
     a = r.Settings('synthetic', USER, C1, G1)
     b = r.Settings('synthetic', USER, C2, G2)
     routes = [{'guild_id':str(G1),'channel_id':str(C3),'stack':1},
               {'guild_id':str(G3),'channel_id':str(C4),'stack':3}]
+    if '--maintenance' in sys.argv:
+        await maintenance(a, b, routes)
+        return
     if not installed:
         saved = os.environ.get('HERMES_DISCORD_STACK')
         try:
