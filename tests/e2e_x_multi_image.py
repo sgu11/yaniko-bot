@@ -91,7 +91,8 @@ async def run(args):
     def get(session, target, **kwargs):
         assert kwargs == {'allow_redirects': False}
         assert session.trust_env is False and isinstance(session.cookie_jar, aiohttp.DummyCookieJar)
-        downloaded.append(target); return Response(fixtures[target])
+        downloaded.append(target)
+        return Response(fixtures[target.removesuffix('?name=orig')])
 
     async def discord_send(text, **kwargs):
         files = kwargs.get('files', [])
@@ -144,15 +145,16 @@ raise SystemExit(r.serve(sys.stdin.buffer,sys.stdout.buffer))
             with patch.object(aiohttp.ClientSession, 'get', get):
                 for count in (2,3,4):
                     start=len(requests)
+                    downloaded.clear()
                     with patch.object(x_post,'fetch_post',return_value=evidence(count)), redirect_stdout(io.StringIO()):
                         app=relay.Relay(settings);await handle(app,message(url))
+                    assert sorted(downloaded) == [path+'?name=orig' for path in list(fixtures)[:count]]
                     assert app.completed==1
                     assert deliveries[-1][1]==[f'translated-photo-{n}.png' for n in range(1,count+1)]
                     assert deliveries[-1][0].count('검증된 본문 2026')==1
                     assert len(requests)-start==count and all(len(i)==1 for _,i in requests[start:])
                     assert sum(bool(json.loads(q)['post_text']) for q,_ in requests[start:])==1
                 print('PASS: 2/3/4 focal photos render separately, caption once, final numbered discord.File batch')
-                assert 'https://pbs.twimg.com/media/quoted.png' not in downloaded
                 print('PASS: quoted media are never downloaded; worker cleanup is awaited between photos')
                 with patch.object(x_post,'fetch_post',return_value=evidence(4)), redirect_stdout(io.StringIO()):
                     context, selected=await x_post.receive_context(message(url+'/photo/3'),url+'/photo/3',worker_socket='/fixture')

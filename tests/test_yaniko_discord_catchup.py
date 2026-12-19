@@ -85,9 +85,13 @@ class CatchupTests(unittest.TestCase):
             app = relay.Relay(SETTINGS)
             user = NS(id=BOT)
             events = []
+            release = asyncio.Event()
 
             async def add(emoji):
                 events.append(emoji)
+                if emoji == relay.PROCESSING_REACTION:
+                    await asyncio.wait_for(release.wait(), 2)
+                    events.append('active_ack')
                 if fail and emoji == relay.SUCCESS_REACTION:
                     raise OSError('synthetic terminal update failure')
 
@@ -96,13 +100,15 @@ class CatchupTests(unittest.TestCase):
 
             for fail in (True, False):
                 events.clear()
+                release.clear()
                 channel = NS(typing=lambda: NS(__aenter__=AsyncMock(), __aexit__=AsyncMock()))
                 item = message('$삼성전자', 8, 1, channel=channel,
                                add_reaction=add, remove_reaction=remove)
                 _, _, activity, _ = app.sender(user, item)
                 async with activity({'success': True}):
                     events.append('work')
-                expected = [relay.PROCESSING_REACTION, 'work', relay.SUCCESS_REACTION]
+                    release.set()
+                expected = [relay.PROCESSING_REACTION, 'work', 'active_ack', relay.SUCCESS_REACTION]
                 self.assertEqual(events, expected if fail else expected + ['remove'])
 
         asyncio.run(run())

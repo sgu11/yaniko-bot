@@ -40,7 +40,8 @@ class AnalysisTests(unittest.TestCase):
             analysis.validate_request(dict(fixture(), youtube_url=url))
 
     def test_youtube_native_receipt_and_thinking_accounting(self):
-        for model, finish in [(analysis.MODEL, 'STOP'), ('wrong', 'STOP'), (analysis.MODEL, 'MAX_TOKENS')]:
+        for model, finish in [(analysis.MODEL, 'STOP'), ('gemini-helium', 'STOP'),
+                              ('gemini-4-hydrogen', 'STOP'), ('wrong', 'STOP'), (analysis.MODEL, 'MAX_TOKENS')]:
             raw = {'modelVersion': model, 'candidates': [{'finishReason': finish,
                 'content': {'parts': [{'text': 'private thought', 'thought': True}, {'text': '영상 요약이다냐.'}]}}],
                 'usageMetadata': {'promptTokenCount': 100, 'cachedContentTokenCount': 10,
@@ -49,7 +50,7 @@ class AnalysisTests(unittest.TestCase):
             conn=Mock();conn.getresponse.return_value=res;usage=Mock()
             payload={'query': '영상 요약', 'youtube_url': 'https://www.youtube.com/watch?v=Umq0d_nXqDc'}
             with patch('video_analysis.http.client.HTTPSConnection',return_value=conn),patch('video_analysis.Path.read_text',return_value='야니코'):
-                if model != analysis.MODEL or finish != 'STOP':
+                if model not in analysis.YOUTUBE_MODEL_VERSIONS or finish != 'STOP':
                     with self.assertRaises(analysis.AnalysisError):analysis.analyze('fake',payload,usage)
                     continue
                 self.assertEqual(analysis.analyze('fake',payload,usage), {'text':'영상 요약이다냐.'})

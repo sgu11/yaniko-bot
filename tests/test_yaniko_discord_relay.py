@@ -172,7 +172,7 @@ class VoiceReplyTests(unittest.IsolatedAsyncioTestCase):
         if in_thread:
             channel.id = CHANNEL + 100
             channel.parent_id = CHANNEL
-        req = message(text, channel=channel, guild=guild, mentions=[], thread=None, create_thread=AsyncMock())
+        req = message(text, channel=channel, guild=guild, mentions=[NS(id=BOT)] if f"<@{BOT}>" in text else [], thread=None, create_thread=AsyncMock())
         app = relay.Relay(SETTINGS, broker=AsyncMock(), tts=NS(synthesize=AsyncMock(return_value=b'wav')))
         return app, req, app.sender(NS(id=BOT), req)[0]
 
@@ -182,9 +182,62 @@ class VoiceReplyTests(unittest.IsolatedAsyncioTestCase):
         req.reference = NS(channel_id=req.channel.id, message_id=answer.id, resolved=answer)
         return answer
 
+    async def test_speech_invocation_and_permissions(self):
+        for text in ('tts', 'TTS 안녕', 'tts 기능이 뭐야?'):
+            app, req, send = self.setup_request(text)
+            await app.handle(req, BOT, send)
+            app.broker.assert_not_awaited()
+            app.tts.synthesize.assert_not_awaited()
+            req.channel.send.assert_not_awaited()
+        app, req, send = self.setup_request('tts 안녕', in_thread=True)
+        self.link_answer(req, '안녕').author.id = USER
+        await app.handle(req, BOT, send)
+        app.tts.synthesize.assert_not_awaited()
+        req.channel.send.assert_not_awaited()
+        app, req, send = self.setup_request(f'<@{BOT}> tts [happy] 안녕')
+        req.channel.permissions_for(None).create_public_threads = False
+        await app.handle(req, BOT, send)
+        self.assertEqual(req.channel.send.await_args.kwargs['file'].filename, 'yaniko.wav')
+        req.create_thread.assert_not_awaited()
+        for command in ('tts [unknown] 안녕', 'tts [warm', 'tts full 대본'):
+            with self.assertRaises(ValueError):
+                relay.voice_tts.parse_request(command)
+        self.assertIsNone(relay.voice_tts.voice_command(f'<@{BOT}> tts 기능이 뭐야?', BOT))
+
+    async def test_speech_queue_and_modes(self):
+        app, req, send = self.setup_request('tts full [warm]', in_thread=True)
+        source = '테스트 문장이다냐. ' * 130
+        self.link_answer(req, source)
+        send = AsyncMock()
+        signal = AsyncMock()
+        queue = app.speech_queue
+        async with queue.lock:
+            queue.pending.add(99)
+            task = asyncio.create_task(app.handle(req, BOT, send, signal=signal))
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            signal.assert_awaited_once_with('queued')
+            self.assertEqual(app.fast_active, 1)
+            await app.handle(req, BOT, send)
+            app.tts.synthesize.assert_not_awaited()
+            queue.pending.clear()
+        await task
+        self.assertEqual(signal.await_args.args, ('dequeued',))
+        self.assertFalse(queue.pending)
+        self.assertEqual(send.await_count, 3)
+        self.assertEqual(' '.join(c.args[0].removeprefix('[warm] ') for c in app.tts.synthesize.await_args_list), source.strip())
+        app, req, send = self.setup_request('tts summary')
+        self.link_answer(req, '짧은 문장이다냐.')
+        app.broker.return_value = '{"script":"요약이다냐."}'
+        await app.handle(req, BOT, send)
+        app.tts.synthesize.assert_awaited_once_with('요약이다냐.')
+        self.assertEqual(req.channel.send.await_args.args, ('음성 요약',))
+        self.assertEqual(relay.voice_tts.pronounce('API 3.5% ₩12,500 RTX 5090 2026-12-15'),
+                         '에이피아이 삼 점 오 퍼센트 일만이천오백 원 알티엑스 오공구공 이천이십육년십이월십오일')
+
     async def test_magic_word_reads_tagged_script_into_request_thread(self):
         script = '[happy] 안녕! [whisper] 비밀이야.'
-        app, req, send = self.setup_request('TTS ' + script)
+        app, req, send = self.setup_request(f'<@{BOT}> TTS ' + script)
         thread = NS(id=req.id, parent_id=CHANNEL, send=AsyncMock())
         req.create_thread.return_value = thread
 
@@ -225,7 +278,7 @@ class VoiceReplyTests(unittest.IsolatedAsyncioTestCase):
         req.create_thread.assert_not_awaited()
 
     async def test_invalid_or_unapproved_script_never_reaches_fish_audio(self):
-        app, req, send = self.setup_request('tts [happy]')
+        app, req, send = self.setup_request(f'<@{BOT}> tts [happy]')
         await app.handle(req, BOT, send)
         req.channel.send.assert_awaited_once()
         req.channel.send.reset_mock()
@@ -253,7 +306,7 @@ class VoiceReplyTests(unittest.IsolatedAsyncioTestCase):
 
         await app.handle(req, BOT, send)
 
-        app.broker.assert_awaited_once_with(answer.content, tts_style=True)
+        app.broker.assert_awaited_once_with(answer.content, tts_style=True, summary=False)
         app.tts.synthesize.assert_awaited_once_with(
             '[playfully smug] [chuckling] 급등이 아니라 반대다냐. [playfully smug] 방향이 바뀌었다냐.\n\n'
             '[calm, matter-of-fact] [short pause] 곧 고용지표가 나올 수 있다냐.\n\n'
@@ -264,20 +317,20 @@ class VoiceReplyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_voice_summary_boundary_switches_to_a_direct_reply(self):
         summary = '핵심은 다음 달 적용 일정이 확정됐다는 점이다냐.'
-        for size in (200, 201):
+        for size in (600, 601):
             with self.subTest(size=size):
                 app, req, send = self.setup_request('tts')
                 source = '가' * size
                 answer = self.link_answer(req, f'**{source}**')
                 thread = NS(id=answer.id, parent_id=CHANNEL, send=AsyncMock())
                 answer.create_thread.return_value = thread
-                app.broker.return_value = ('{}' if size == 200 else
+                app.broker.return_value = ('{}' if size == 600 else
                                            json.dumps({'script': summary, 'directions': {'0': ['calm']}}))
 
                 await app.handle(req, BOT, send)
 
-                app.broker.assert_awaited_once_with(source, tts_style=True)
-                if size == 200:
+                app.broker.assert_awaited_once_with(source, tts_style=True, summary=size > 600)
+                if size == 600:
                     app.tts.synthesize.assert_awaited_once_with(source)
                     answer.create_thread.assert_awaited_once()
                     thread.send.assert_awaited_once()
@@ -301,7 +354,7 @@ class VoiceReplyTests(unittest.IsolatedAsyncioTestCase):
 
         await app.handle(req, BOT, send)
 
-        app.broker.assert_awaited_once_with(source, tts_style=True)
+        app.broker.assert_awaited_once_with(source, tts_style=True, summary=True)
         app.tts.synthesize.assert_awaited_once_with(f'[whisper] {summary}')
         answer.create_thread.assert_not_awaited()
         self.assertEqual(req.channel.send.await_args.kwargs['reference'].message_id, req.id)
@@ -309,7 +362,7 @@ class VoiceReplyTests(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_voice_summary_reads_a_bounded_excerpt_and_labels_it(self):
         app, req, send = self.setup_request('tts')
         sentence = '완성된 첫 문장이다냐.'
-        source = ' '.join([sentence] * 40)
+        source = ' '.join([sentence] * 60)
         self.link_answer(req, source)
         app.broker.return_value = json.dumps({'script': '가' * 201, 'directions': {}})
 
@@ -340,7 +393,7 @@ class VoiceReplyTests(unittest.IsolatedAsyncioTestCase):
     async def test_deleted_answer_is_rejected_before_synthesis(self):
         import discord
 
-        app, req, send = self.setup_request('tts')
+        app, req, send = self.setup_request(f'<@{BOT}> tts')
         req.reference = discord.MessageReference(message_id=2, channel_id=CHANNEL)
         req.reference.resolved = discord.DeletedReferencedMessage(req.reference)
 
@@ -810,6 +863,48 @@ if __name__ == '__main__':
 
 
 class ReferencedImageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_captioned_reply_uses_photos_as_evidence_without_requesting_an_edit(self):
+        parent = message('상태 표시가 바뀌었어.', id=50, attachments=[ImageFlowTests().photo()])
+        for query in ('왜 그런 거야?', '이거 요약해줘', '한 줄 농담 만들어줘', '', '텍스트로만 번역해줘',
+                      '텍스트만 뽑아줘', 'T1 이번 경기 워스트 누구야?'):
+            with self.subTest(query=query):
+                channel = NS(id=CHANNEL, fetch_message=AsyncMock())
+                event = message(f'<@!{BOT}> {query}', channel=channel,
+                                reference=NS(message_id=parent.id, channel_id=CHANNEL, resolved=parent))
+                broker, edit = AsyncMock(return_value='확인했다냐.'), AsyncMock()
+                app = relay.Relay(SETTINGS, broker=broker, image_edit=edit)
+                with patch('attach_image.fetch_attachments', AsyncMock(return_value=[b'fixture'])) as fetch, \
+                     patch('attach_image.prepare_for_model', return_value=b'jpeg'):
+                    await app.handle(event, BOT, AsyncMock())
+                channel.fetch_message.assert_not_awaited()
+                fetch.assert_awaited_once_with(parent.attachments)
+                edit.assert_not_awaited()
+                prompt, images = broker.await_args.args
+                self.assertIn(parent.content, prompt)
+                self.assertIn(query or relay.CONTEXT_MENTION, prompt)
+                self.assertNotIn(relay.DEFAULT_IMAGE_INSTRUCTION, prompt)
+                self.assertNotIn(parent.attachments[0].url, prompt)
+                self.assertEqual(images, [{'mime': 'image/jpeg', 'b64': 'anBlZw=='}])
+
+    async def test_contextual_reply_respects_input_scope_and_never_scans_older_images(self):
+        photo = ImageFlowTests().photo()
+        older = message('이전 사진', id=49, attachments=[photo])
+        for query, files in (('본문만 요약해줘', [photo]), ('사진은 빼고 글만 설명해줘', [photo]),
+                             ('https://example.org/new 내용을 요약해줘', [photo]),
+                             ('왜 그런 거야?', []), ('이거 어때?', [NS(content_type='application/pdf')])):
+            with self.subTest(query=query):
+                parent = message('이번 공지', id=50, attachments=files,
+                                 reference=NS(message_id=older.id, channel_id=CHANNEL, resolved=older))
+                channel = NS(id=CHANNEL, fetch_message=AsyncMock(return_value=parent))
+                event = message(f'<@{BOT}> {query}', channel=channel,
+                                reference=NS(message_id=parent.id, channel_id=CHANNEL))
+                broker = AsyncMock(return_value='확인했다냐.')
+                app = relay.Relay(SETTINGS, broker=broker, images=AsyncMock(return_value=[]))
+                await app.handle(event, BOT, AsyncMock())
+                channel.fetch_message.assert_awaited_once_with(parent.id)
+                app.images.assert_not_awaited()
+                self.assertIn(parent.content, broker.await_args.args[0])
+
     async def test_own_attachment_wins_and_cross_channel_is_not_fetched(self):
         channel = NS(id=CHANNEL, fetch_message=AsyncMock())
         for own, target in ((True, CHANNEL), (False, CHANNEL+1)):

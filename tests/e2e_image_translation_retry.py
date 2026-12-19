@@ -62,7 +62,7 @@ async def run(args):
                 second = payload['input'][1]['content'][1]['image_url'].endswith(images[1]['b64'])
                 stage = 'review' if 'regions' in data else 'plan'
                 calls.append((case, second, stage, self.headers['x-opencode-session'], self.headers.get('X-Test-Timeout')))
-                assert payload['model'] == 'google/gemini-4-hydrogen'
+                assert payload['model'] == 'google/gemini-4-helium'
                 assert payload['tools'] == [] and payload['reasoning'] == {'effort': 'low'}
                 assert payload['store'] is False and payload['max_output_tokens'] == 6000
                 row = {'id': 1, 'location': 'main text', 'source': 'Balance 125 USD',

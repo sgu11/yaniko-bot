@@ -200,7 +200,7 @@ async def article(session, row, name, now):
             'event_time': None, 'causality_verified': False}
 
 
-async def news(session, name, query, now, leads):
+async def news(session, name, query, now, discussion):
     errors = []
     async def rss():
         try:
@@ -218,9 +218,10 @@ async def news(session, name, query, now, leads):
         except Exception:
             errors.append('publisher_index_unavailable')
             return []
-    groups = await asyncio.gather(rss(), index())
+    # Feed discovery is independent of the discussion. Merge all leads before ranking.
+    posts, *groups = await asyncio.gather(discussion, rss(), index())
     candidates = {row['url']: row for rows in groups for row in rows}
-    for lead in leads:
+    for lead in posts['leads']:
         for url in lead['article_links']:
             host = urlsplit(url).hostname.removeprefix('www.')
             source = next(key for key, value in PUBLISHERS.items() if value == host)
@@ -354,15 +355,20 @@ async def collect(plan, query, *, on_snapshot=None, now=None):
         move = stock['intraday']
         if move:
             text += f"\n분봉 고점 {move['high_time']} {move['high']:,.0f}원에서 {abs(move['from_high_percent']):.2f}% 내려온 상태다냐."
-        reference['preliminary_sent'] = await on_snapshot(text) is True
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=16), trust_env=False,
             cookie_jar=aiohttp.DummyCookieJar(), headers={'User-Agent': 'Mozilla/5.0'}) as session:
-        reference['community'] = await community(session, code, now)
-        try:
-            reference['news'] = await asyncio.wait_for(news(session, re.sub(r'\s', '', stock['name']), query, now,
-                                                          reference['community']['leads']), 24)
-        except Exception:
-            reference['errors'].append('stock_news_unavailable')
+        async def collect_news(discussion):
+            try:
+                name = re.sub(r'\s', '', stock['name'])
+                reference['news'] = await asyncio.wait_for(news(session, name, query, now, discussion), 24)
+            except Exception:
+                reference['errors'].append('stock_news_unavailable')
+        async with asyncio.TaskGroup() as group:
+            discussion = group.create_task(community(session, code, now))
+            group.create_task(collect_news(discussion))
+            if on_snapshot is not None:
+                reference['preliminary_sent'] = await on_snapshot(text) is True
+        reference['community'] = discussion.result()
     if not any(row['relation'] == 'session' for row in reference['news']['articles']):
         reference['errors'].append('session_article_body_missing')
     reference['research_targets'] = [stock['name']+' '+plan['day']+' 당일 재료·반론·기사 공개와 장중 반락의 발생 순서 확인']

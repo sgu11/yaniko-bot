@@ -188,6 +188,22 @@ async def synthetic():
         return {'ok': False}
     with patch.object(aiohttp, 'ClientSession', PublicFixture), patch.object(market_news, 'collect', news), \
          patch.object(market_situation, 'collect', dashboard), patch.object(naver_stock, 'fetch_snapshot', no_history):
+        started = asyncio.Event()
+        async def researching(*args, **kwargs):
+            started.set()
+            return await news(*args, **kwargs)
+        async def pending_ack(text):
+            assert text
+            await started.wait()
+            return False
+        relay = r.Relay(r.Settings('synthetic', USER, CHANNEL, GUILD))
+        with patch.object(market_news, 'collect', researching):
+            ref = await asyncio.wait_for(relay.market_reference('미장 시황', on_snapshot=pending_ack), 3)
+            assert ref['news'] and ref['quotes'] and ref['preliminary_sent'] is False
+            started.clear()
+            ref = await relay.market_reference('미장 지수만')
+            assert ref['quote_only'] and not started.is_set()
+        report('research_overlaps_quote_ack_except_quote_only')
         for market in QUERIES:
             relay, sent, refs = await exchange(QUERIES[market]+' 시황')
             assert relay.completed == 1 and len(sent) == 2, (market, len(sent))

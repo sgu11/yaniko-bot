@@ -4,7 +4,7 @@
 
 # Yaniko Bot
 
-**Isolated Hermes Runtime · 108-Rule Topic Router · Live Market, Statistics & Map Visuals · Korean-First Discord Assistant**
+**Isolated Lightweight Python Runtime · 108-Rule Topic Router · Live Market, Statistics & Map Visuals · Korean-First Discord Assistant**
 
 [한국어](README.md) · [English](README.en.md)
 
@@ -15,7 +15,7 @@
 ---
 
 **Yaniko Bot** is a self-hosted Korean Discord assistant built around strict runtime isolation and verifiable public-data answers.
-A single unified gateway admits traffic across configured servers, channels, forums, and allowlisted DMs; each server runs a dedicated worker with its own curated memory and launches Hermes inside a read-only `network_mode: none` container that reaches LLMs, web search, statistics, and mapping APIs exclusively through a host-owned Unix-socket proxy.
+A single unified gateway admits traffic across configured servers, channels, forums, and allowlisted DMs; each server runs a dedicated worker with its own curated memory and launches a dedicated lightweight Python runtime (`yaniko_runtime`) inside a read-only `network_mode: none` container that reaches LLMs, web search, statistics, and mapping APIs exclusively through a host-owned Unix-socket proxy.
 
 ---
 
@@ -31,7 +31,7 @@ flowchart TD
     s -->|"If useful"| e["Flash query expansion<br/>Up to two extra searches"]
     b --> f["Merge ranks by URL"]
     e --> f
-    f --> j["Firecrawl excerpts<br/>Jev relevance and sufficiency"]
+    f --> j["Firecrawl excerpts<br/>Jev or Gemini Decision 2"]
     m -->|"Eligible search"| j
     m -->|"Regular results"| t["Read more or answer"]
     j -->|"Evidence gap"| x["Supplement within budget"]
@@ -41,24 +41,28 @@ flowchart TD
 ```
 
 - **Start the first search early.** For eligible standalone questions, DeepSeek can start retrieval before the model issues a tool call. While SearXNG searches the initial terms, DeepSeek Flash generates extra queries only when needed. URLs that rank highly across searches receive more weight. Overlapping planning with retrieval can save time at the cost of extra requests.
-- **Check what the sources leave out.** On the review path, Firecrawl reads up to two pages in parallel. Jev scores each page for relevance and the set for sufficiency. A fare table without an effective date can trigger a supplementary search even if it ranks first. This review runs at most once per turn and cannot guarantee factual accuracy.
-- **Decide when to stop.** With usable excerpts and either no identified gap or a newly retrieved excerpt, DeepSeek can write the answer with tools disabled. Otherwise it can keep looking. Astra starts searches through model-selected tool calls. Ember chooses both searches and page reads. Context-dependent requests such as replies and attachments bypass speculative retrieval.
+- **Check what the sources leave out.** On the review path, Firecrawl reads up to two pages in parallel. Jev handles ordinary lookups. Gemini Decision 2 handles comparisons and questions that depend on multiple sources or conditions. The selected model scores each page for relevance and the set for sufficiency. A fare table without an effective date can trigger a supplementary search even if it ranks first. This review runs at most once per turn and cannot guarantee factual accuracy.
+- **Decide when to stop.** DeepSeek can answer without tools when the judge finds the excerpts sufficient or a follow-up provides a new excerpt for an identified gap. If the review fails, DeepSeek keeps both the evidence and its tools. Casual chat and context-dependent replies or attachments bypass prefetch. Astra starts searches through model-selected tool calls. Ember chooses both searches and page reads.
+
+Designated admins can switch the server's conversation model with `/model deepseek`, `/model deepseek fast`, `/model astra`, `/model ember` (paid Muse Ember 1.1) or `/model helium`.
 
 [Turn handling](scripts/yaniko/discord-turn.py) · [Web broker](config/yaniko/bundled-plugins/web-broker/__init__.py) · [Model proxy](scripts/yaniko/model-proxy.py)
 
 ## Benchmark results
 
-**Conversation and research** · 2026-12-13 · 48 tasks per model · `low` reasoning
+**Conversation and research** · DeepSeek Fast, Ember and Helium 2026-12-19 · DeepSeek 2026-12-14 · Astra 2026-12-13 · 48 tasks per model · `low` reasoning
 
 | Model | Completed | Quality / 100 | Mean | p95 |
 | --- | ---: | ---: | ---: | ---: |
 | Astra 6.3 | 48/48 | 92.1 | 10.70 s | 23.63 s |
-| Ember 1.1 | 48/48 | 86.2 | 10.29 s | 22.22 s |
-| DeepSeek Flash | 48/48 | 84.8 | 8.56 s | 17.10 s |
+| DeepSeek Flash | 48/48 | 88.8 | 7.23 s | 14.06 s |
+| DeepSeek V4.1 Flash Fast | 47/48 | 88.1 | 5.28 s | 11.74 s |
+| Ember 1.1 | 48/48 | 87.2 | 5.69 s | 9.84 s |
+| Gemini 4 Helium | 48/48 | 84.1 | 9.59 s | 18.79 s |
 
-Each score covers the model and its research path together. Fixed search material and synthetic attachments exclude live web latency. Ember includes successful retests of two initial timeouts. These comparisons cannot isolate the effect of any single optimization.
+Each score covers the model and its research path together. Fixed search material and synthetic attachments exclude live web latency. These comparisons cannot isolate the effect of any single optimization.
 
-**Fast response times** · Separate run on the same day · 100/100 tasks completed per profile · `low` reasoning · Means in seconds
+**Fast response times** · Separate run on 2026-12-13 · 100/100 tasks completed per profile · `low` reasoning · Means in seconds
 
 | Requested profile | Returned tier | Chat, context and search (80) | OCR text translation (10) | Image reading (10) |
 | --- | --- | ---: | ---: | ---: |
@@ -117,7 +121,7 @@ Sharing a YouTube or Bilibili link—or uploading an MP4 attachment directly to 
 </p>
 
 - Live example source: YouTube trailer ([`watch?v=jd_EHaE1AYQ`](https://www.youtube.com/watch?v=jd_EHaE1AYQ))
-- Keeps the Hermes container completely offline (`network_mode: none`) while enforcing size limits and cost accounting on the host proxy boundary.
+- Keeps the runtime container completely offline (`network_mode: none`) while enforcing size limits and cost accounting on the host proxy boundary.
 
 ### 4. Image Generation & Editing (`generated_image.py` · `cpa-image`)
 
@@ -128,7 +132,7 @@ Sharing a YouTube or Bilibili link—or uploading an MP4 attachment directly to 
 </p>
 
 - Supports both text-to-image generation and attached image edits (in-scene modifications, style shifts, and in-image text replacement).
-- Server admins can hot-switch per-server image profiles via `/model` with zero restarts.
+- Designated admins can switch image generation profiles independently with `/model`.
 
 ### 5. Zero-LLM Instant Quote & Candle Cards (`$BTC`, `$삼성전자 c`, `$금`, `$야간선물`)
 
@@ -176,18 +180,25 @@ flowchart LR
     gateway -->|"Fast Lane<br/>$ticker · /news · /usage"| direct["Direct Parsers & Renderers<br/>stock_chart · naver · upbit"]
     gateway -->|"Per-Server FIFO Queue<br/>108-Rule Topic Router"| worker["Dedicated Server Worker<br/>discord-worker.py"]
 
-    worker -->|"Pinned ARM64 Image<br/>network_mode: none"| hermes["Isolated Hermes Container<br/>discord-turn.py · SOUL.md"]
-    hermes -->|"Unix Socket Bridge"| proxy["Host Model & Web Proxy<br/>model-proxy.py"]
+    worker -->|"Lightweight ARM64 Python Image<br/>network_mode: none"| runtime["Isolated Runtime Container<br/>yaniko_runtime · discord-turn.py · SOUL.md"]
+    runtime -->|"Unix Socket Bridge"| proxy["Host Model & Web Proxy<br/>model-proxy.py"]
 
     proxy --> upstream["LLMs · Web Broker · X<br/>Charts · Statistics · OSM Maps"]
-    voice["Optional XiaoZhi Voice Worker<br/>voice-worker.py"] -->|"Unix Socket"| voiceAgent["Voice Hermes Runtime<br/>voice-agent.py"]
+    voice["Optional XiaoZhi Voice Worker<br/>voice-worker.py"] -->|"Unix Socket"| voiceAgent["Lightweight Voice Runtime<br/>yaniko_runtime · voice-agent.py"]
 ```
 
+- **Dedicated lightweight Python runtime (`yaniko_runtime`)**: Instead of shipping a large general-purpose agent framework and disabling unused features, Yaniko owns a ~1,900-line Python 3.12 runtime (`python:3.12-slim` + `PyYAML`/`Pillow`) covering the Responses and Chat Completions wire, parallel read-only tool calls, closed-schema validation, file-backed memory (`MEMORY.md`/`USER.md`), and keyless Exa SSE fallback. This eliminates upstream drift and sharply reduces image size, memory footprint, and cold-start latency, while keeping bounded single-retry recovery for rejected reasoning effort and oversized inline images before failing cleanly.
 - **Unified gateway, isolated workers**: One Discord connection enforces per-server FIFO admission (1 active turn, up to 3 queued, 1 per sender, 120s TTL) while keeping per-server model selection, turn locks, and curated memory separate. During maintenance a connected gateway retains up to 32 message references per server for 24 hours. On resume it checks access and fetches the original questions in order.
-- **Credential separation**: The Hermes container never receives provider keys or cookies. Host `systemd` units inject each secret solely into its owning service via `LoadCredential`.
+- **Credential separation**: The runtime container never receives provider keys or cookies. Host `systemd` units inject each secret solely into its owning service via `LoadCredential`.
 - **Authenticated notification ingress**: `POST /v1/notify` supports Bearer auth, rate limits, idempotency keys, allowlisted aliases, and both text channels and forum posts.
 
 ---
+
+### Voice replies
+
+In a registered server, reply to Yaniko with `tts` to hear up to 600 characters or a summary of longer answers. Use `tts full` for multipart narration, `tts summary` for a summary of up to 200 characters, or `tts [whisper]` to set the tone. If summarization fails, Yaniko labels the excerpt. Mention Yaniko and send `tts [happy] Hello!` to read a script.
+
+DeepSeek plans delivery and summaries. Fish Audio synthesizes WAV files one at a time with up to three waiting requests. The `tts_ready` status confirms local configuration. A synthesis test checks provider availability.
 
 ## Request Routing
 

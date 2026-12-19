@@ -178,7 +178,7 @@ async def main(args):
 
     with tempfile.TemporaryDirectory(prefix='youtube-summary-') as directory:
         backend = proxy.Server(directory + '/backend.sock', proxy.Handler)
-        backend.image_credential = 'synthetic-key'
+        backend.litellm_credential = 'synthetic-key'
         backend.ledger_dir = directory
         proxy_server = proxy.UsageServer(directory + '/proxy.sock', proxy.UsageHandler)
         proxy_server.model_server = backend
@@ -210,13 +210,13 @@ async def main(args):
                 value = json.loads(body)
                 if is_mp4:
                     assert route == '/v1/chat/completions'
-                    media = value['messages'][1]['content'][1]['video_url']['url']
-                    assert media.startswith('data:video/mp4;base64,')
+                    media = value['messages'][1]['content'][1]['image_url']
+                    assert media['format'] == 'video/mp4'
+                    assert media['url'].startswith('data:video/mp4;base64,')
                     if not args.attachment:
-                        assert media.endswith(received.b64)
-                    assert value['reasoning_effort'] == 'low'
+                        assert media['url'].endswith(received.b64)
                 else:
-                    assert route == '/v1beta/models/' + analysis.MODEL + ':generateContent'
+                    assert route == '/v1beta/models/' + analysis.API_MODEL + ':generateContent'
                     assert value['contents'][0]['parts'][1]['fileData']['fileUri'] == url
                     assert value['generationConfig']['thinkingConfig']['thinkingLevel'] == 'LOW'
                 calls.append(value)
@@ -224,15 +224,19 @@ async def main(args):
             return connection
         try:
             with patch.object(generated_video, 'PROXY_SOCKET', directory + '/proxy.sock'), \
+                 patch.object(analysis, 'PROXY_SOCKET', directory + '/proxy.sock'), \
                  patch.object(relay, 'WORKER_SOCKET', directory + '/worker.sock'), \
                  patch.object(bilibili_video, 'receive', AsyncMock(return_value=received)), \
                  patch.object(proxy, 'peer_uid', return_value=1003), \
                  patch.object(attach_video, 'download', AsyncMock(return_value=attachment_bytes)):
                 versions = analysis.MP4_MODEL_VERSIONS if is_mp4 else analysis.YOUTUBE_MODEL_VERSIONS
-                assert versions == frozenset({'gemini-4-hydrogen'})
+                expected_versions = frozenset({'google/gemini-4-helium'}) if is_mp4 else frozenset({'gemini-4-helium', 'gemini-helium'})
+                assert versions == expected_versions
+                ok_model = analysis.API_MODEL if is_mp4 else 'gemini-helium'
                 cases = tuple((model, 'STOP', True) for model in sorted(versions)) + (
-                    (analysis.MODEL, 'MAX_TOKENS', False),
-                    (analysis.MODEL + '-extra', 'STOP', False),
+                    (ok_model, 'MAX_TOKENS', False),
+                    (ok_model + '-extra', 'STOP', False),
+                    ('gemini-4-hydrogen', 'STOP', False),
                     ('gemini-3.8-flash-n', 'STOP', False),
                     ('gemini-3.8-flash', 'STOP', False), ('gemini-other', 'STOP', False))
                 for model, finish, success in cases:
@@ -241,7 +245,7 @@ async def main(args):
                         event, answer = await handle('영상 요약해줘 ' + args.url, success=success)
                     assert len(calls) == before + 1 and worker_server.wait_idle(2)
                     assert answer == ('영상의 화면과 음성 요약이다냐.' if success else analysis.ERROR_TEXT['unavailable'])
-                with patch.object(analysis.http.client, 'HTTPSConnection', return_value=upstream(analysis.MODEL)):
+                with patch.object(analysis.http.client, 'HTTPSConnection', return_value=upstream(ok_model)):
                     reference = NS(message_id=event.id, channel_id=channel_id)
                     await handle('영상 내용 요약해줘', reference=reference)
                 assert channel.fetch_message.await_args.args == (event.id,)
@@ -257,7 +261,7 @@ async def main(args):
                 assert len(rows) == len(versions) + 2 and all(row['origin'] == 'other' and row['model'] == analysis.MODEL for row in rows)
                 assert all(row['input'] == 100 and row['cached'] == 10 and row['output'] == 25 for row in rows)
                 with patch.object(worker, 'accounting_origin', return_value='discord'), \
-                     patch.object(analysis.http.client, 'HTTPSConnection', return_value=upstream(analysis.MODEL)):
+                     patch.object(analysis.http.client, 'HTTPSConnection', return_value=upstream(ok_model)):
                     await handle('영상 요약해줘 ' + args.url)
                 assert worker_server.wait_idle(2)
                 assert proxy.read_ledger(directory)['totals'][analysis.MODEL]['input'] == 100

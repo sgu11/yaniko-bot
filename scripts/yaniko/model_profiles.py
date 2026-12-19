@@ -38,10 +38,13 @@ def market_analysis(query):
     return analysis_profile(query) == 'market'
 
 
-IMAGE_TRANSLATION_PROFILES = ('hydrogen',)
+IMAGE_TRANSLATION_PROFILES = ('helium',)
 DISCORD_PERSONAS = ('yaniko', 'dafeiyu')
+# Keep internal routes (translation, recovery and operator probes) out of selectors.
+SELECTABLE_PROFILES = ('deepseek', 'deepseek-fast', 'astra', 'ember', 'helium')
+STORED_REPLACEMENTS = {'muse': 'ember', 'astra-fast': 'astra'}
 RETIRED_PROFILES = frozenset(('carbon', 'hy4-flash', 'haiku', 'minimax',
-                              'terra', 'grok', 'grok-fast', 'sonnet'))
+                              'terra', 'grok', 'grok-fast', 'sonnet', 'muse', 'hydrogen'))
 
 
 PROFILES = {
@@ -51,18 +54,17 @@ PROFILES = {
               'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'sol': {'provider': 'custom', 'model': 'gpt-6.2-sol', 'api_model': 'cpa/gpt-6.2-sol', 'effort': 'medium',
             'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
-    'muse': {'provider': 'opencode-go', 'model': 'muse-spark-1.3-contributor',
-             'api_model': 'opencode-go/muse-spark-1.3-contributor',
-             'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
-    'ember': {'provider': 'opencode-go', 'model': 'muse-ember-1.1-free',
-              'api_model': 'opencode-go/muse-ember-1.1-free', 'effort': 'low',
+    'ember': {'provider': 'opencode-go', 'model': 'muse-ember-1.1',
+              'api_model': 'opencode-go/muse-ember-1.1', 'effort': 'low',
               'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'deepseek': {'provider': 'custom', 'model': 'deepseek-flash', 'api_model': LITELLM_DEEPSEEK, 'usage_model': 'deepseek-flash',
                  'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
+    'deepseek-fast': {'provider': 'opencode-go', 'model': 'deepseek-v4.1-flash-fast',
+                      'api_model': 'opencode-go/deepseek-v4.1-flash-fast', 'effort': 'low',
+                      'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'mimo': {'provider': 'opencode-go', 'model': 'mimo-v2.6-flash',
-             'api_model': 'opencode-go/mimo-v2.6-flash',
-             'host': LITELLM_HOST, 'path': '/v1/chat/completions',
-             'credential': LITELLM_CREDENTIAL, 'api_mode': 'chat_completions'},
+             'api_model': 'opencode-go/mimo-v2.6-flash', 'effort': 'low',
+             'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'astra-fast': {'provider': 'custom', 'model': 'gpt-6.3-astra-fast', 'effort': 'low',
                    'api_model': 'openai/gpt-6.3-astra', 'service_tier': 'priority', 'fixed_effort': True,
                    'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
@@ -81,8 +83,8 @@ PROFILES = {
               'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
     'neon': {'provider': 'custom', 'model': 'google/gemini-4-neon', 'api_model': 'google/gemini-4-neon', 'omit_reasoning': True,
              'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
-    'hydrogen': {'provider': 'custom', 'model': 'google/gemini-4-hydrogen', 'api_model': 'google/gemini-4-hydrogen', 'omit_reasoning': True,
-                 'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
+    'helium': {'provider': 'custom', 'model': 'google/gemini-4-helium', 'api_model': 'google/gemini-4-helium', 'omit_reasoning': True,
+               'host': LITELLM_HOST, 'path': '/v1/responses', 'credential': LITELLM_CREDENTIAL},
 }
 
 
@@ -98,7 +100,7 @@ def selection_path():
 
 def selected_profile(filename=None):
     value = json.loads(Path(filename or selection_path()).read_text())
-    if not isinstance(value, dict) or set(value) != {'profile'} or value['profile'] not in PROFILES:
+    if not isinstance(value, dict) or set(value) != {'profile'} or value['profile'] not in SELECTABLE_PROFILES:
         raise ValueError('invalid operator model profile')
     return {'name': value['profile'], 'api_mode': 'codex_responses', 'effort': 'low', **PROFILES[value['profile']]}
 

@@ -98,8 +98,9 @@ def switch(kind, profile, changes, *, source_only=False, check=False):
         return
     script, head = reviewed_applier(kind, branch)
     entries = manifest()
-    image, = re.findall(rb'^    image: (docker\.io/nousresearch/hermes-agent@sha256:[a-f0-9]{64})$',
-                        committed('config/yaniko/compose.yaml'), re.M)
+    image, = re.findall(
+        rb'^    image: ((?:docker\.io/nousresearch/hermes-agent@sha256:[a-f0-9]{64}|local/yaniko-bot-runtime:[A-Za-z0-9._-]+))$',
+        committed('config/yaniko/compose.yaml'), re.M)
     before = {name: committed(name) for name in changes}
     files = {}
     for name, data in changes.items():

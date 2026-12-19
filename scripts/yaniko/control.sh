@@ -71,7 +71,13 @@ check_artifacts() {
       /opt/yaniko-bot-pele/node_modules /opt/yaniko-bot-pele/node_modules/pele/dist/pele.js \
       /opt/yaniko-bot-pele/node_modules/@resvg/resvg-js/index.js \
       /opt/yaniko-bot-pele/node_modules/@resvg/resvg-js-linux-arm64-gnu/resvgjs.linux-arm64-gnu.node \
-      /srv/yaniko-bot/artifacts/keyless_mcp.py \
+      /srv/yaniko-bot/artifacts/yaniko_runtime \
+      /srv/yaniko-bot/artifacts/yaniko_runtime/__init__.py \
+      /srv/yaniko-bot/artifacts/yaniko_runtime/agent.py \
+      /srv/yaniko-bot/artifacts/yaniko_runtime/keyless_exa.py \
+      /srv/yaniko-bot/artifacts/yaniko_runtime/memory.py \
+      /srv/yaniko-bot/artifacts/yaniko_runtime/tools.py \
+      /srv/yaniko-bot/artifacts/yaniko_runtime/wire.py \
       /etc/yaniko-bot/bundled-plugins; do
     root_controlled "$path"
   done
@@ -101,9 +107,7 @@ check_artifacts() {
       /usr/local/libexec/yaniko-bot-discord/web_broker.py; do
     root_controlled "$path"
   done
-  [[ -L /etc/yaniko-bot/bundled-plugins/exa &&
-      $(readlink /etc/yaniko-bot/bundled-plugins/exa) == /opt/hermes/plugins/web/exa &&
-      $(find /etc/yaniko-bot/bundled-plugins -mindepth 1 -maxdepth 1 | wc -l) == 7 ]] \
+  [[ $(find /etc/yaniko-bot/bundled-plugins -mindepth 1 -maxdepth 1 | wc -l) == 6 ]] \
     || die 'unexpected bundled web plugin view'
 }
 

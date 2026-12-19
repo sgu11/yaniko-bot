@@ -2,7 +2,7 @@
 
 ## Runtime setup
 
-1. Provision the Linux ARM64 boundary for the pinned [Hermes Compose service](../config/yaniko/compose.yaml), rootless Docker, and [systemd units](../config/systemd/). The reviewed runtime installers pin Python and dependency versions. Use a separate environment for source tests.
+1. Provision the Linux ARM64 boundary for the locally built [lightweight runtime Compose service](../config/yaniko/compose.yaml) ([Dockerfile](../config/yaniko/Dockerfile)), rootless Docker, and [systemd units](../config/systemd/). The reviewed runtime installers pin Python and dependency versions. Use a separate environment for source tests.
 2. Install reviewed artifacts using the [deployment manifest](../config/yaniko/deployment-files.json). Put the runtime data and writable worker state on host-owned storage. Keep the empty env mount and read-only bundled plugin view intact.
 3. Invite the Discord bot with the channel permissions required by the enabled features. Configure the gateway's Discord route credentials, per-server workers, and model and image profiles. Configure approved notification aliases if ingress is enabled. [Notification target format](../config/yaniko/notify-targets.example.json).
 4. Set the host-side endpoint variables below and load credentials via systemd. Start the socket-activated services and then the gateway. Verify readiness, worker isolation, and representative requests with a stubbed Discord send before enabling traffic.
@@ -22,7 +22,18 @@
 Keep upstream keys, tokens, and cookies in an external secret store. Materialize
 protected files for systemd `LoadCredential` and expose each credential only to
 its owning service. Endpoint variables belong to the host-side service
-environment. The Hermes container uses the Unix proxy instead of provider keys.
+environment. The runtime container uses the Unix proxy instead of provider keys.
+
+The conversation selector and `switch-model.py` accept `deepseek`,
+`deepseek-fast` (`/model deepseek fast`), `astra`, `ember` and `helium`.
+Register `opencode-go/deepseek-v4.1-flash-fast` and
+`opencode-go/muse-ember-1.1` on LiteLLM's `/v1/responses` route
+and grant it to the bot's virtual key before switching. Verify the key's model
+list and a completed response with that exact ID. This paid model also handles
+GPT recovery. Retain Luna for non-GPT recovery and Helium for image translation.
+When the configured default is unchanged, workers read saved `muse` as `ember`
+and `astra-fast` as `astra`. Other discontinued choices use the configured default.
+Startup leaves the saved file intact.
 
 The web broker sends one SearXNG request per query with `google cse`, `naver`,
 `yahoo`, and `duckduckgo` selected. SearXNG queries eligible engines in parallel
@@ -104,7 +115,7 @@ an unsupported `none`. If tool replay times out or returns HTTP 400 after
 evidence was collected, the runner can synthesize once without repeating
 the searches. Failed synthesis also emits evidence counts for diagnosis.
 
-When Hermes exhausts its Responses continuations after research, the runner can
+When the runner exhausts its Responses continuations after research, it can
 make one fresh synthesis call with the captured evidence and the remaining turn
 budget. A turn that still has no usable answer follows the `partial_response`
 failure path.

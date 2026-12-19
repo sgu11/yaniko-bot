@@ -172,6 +172,20 @@ async def synthetic():
         assert stock.resolve(query, [QUERY], now=NOW) is None, query
     report('current_domestic_stock_admission_boundaries')
     with patch.object(stock, 'fetch_snapshot', PublicFixture.quote), patch.object(stock, 'read', PublicFixture.read):
+        simultaneous = asyncio.Barrier(4)
+        async def pending_ack(text):
+            assert text
+            await simultaneous.wait()
+            return True
+        async def meeting(session, url, **kwargs):
+            if url.startswith((stock.DISCUSSION_URL, stock.ENDPOINT, stock.INDEX_URL)):
+                await simultaneous.wait()
+            return await PublicFixture.read(session, url, **kwargs)
+        with patch.object(stock, 'read', meeting):
+            ref = await asyncio.wait_for(stock.collect(stock.resolve(QUERY, now=NOW), QUERY,
+                                                       now=NOW, on_snapshot=pending_ack), 3)
+            assert ref['preliminary_sent'] and ref['community']['leads'] and ref['news']['articles'][0]['url'] == URL
+        report('quote_ack_and_independent_stock_discovery_overlap')
         relay, sent, refs = await exchange(QUERY, now=NOW)
         ref = refs[0]
         assert len(sent) == 2 and relay.completed == 1 and len(relay.conversation.turns) == 1

@@ -150,23 +150,25 @@ class QuickResearchTests(unittest.TestCase):
 
     def test_deepseek_keeps_the_normal_research_loop_for_short_requests(self):
         body = '이전 대화와 현재 사용자 메시지(JSON):\n{"user":"검색하고 본문도 확인해줘."}'
-        query = runner.research_query(runner.QUICK_RESEARCH_HEADER + body, 'deepseek-flash')
-        self.assertTrue(query.startswith(runner.TOPIC_RESEARCH_HEADER))
-        self.assertIn('외부 근거가 필요한 경우에만', query)
-        self.assertTrue(query.endswith(body))
+        for model in ('deepseek-flash', 'deepseek-v4.1-flash-fast'):
+            query = runner.research_query(runner.QUICK_RESEARCH_HEADER + body, model)
+            self.assertTrue(query.startswith(runner.TOPIC_RESEARCH_HEADER))
+            self.assertIn('외부 근거가 필요한 경우에만', query)
+            self.assertTrue(query.endswith(body))
 
     def test_source_review_scope(self):
-        for profile in ('deepseek', 'astra', 'astra-fast'):
+        for profile in ('deepseek', 'deepseek-fast', 'astra', 'astra-fast'):
             model = runner.PROFILES[profile]['model']
             self.assertTrue(runner.review_allowed(model, '변경된 열차 운임표를 확인해 줘'))
             self.assertFalse(runner.review_allowed(model, '구토 증상이 심해졌어'))
             self.assertFalse(runner.review_allowed(model, ''))
-        self.assertFalse(runner.review_allowed(runner.DEEPSEEK_MODEL, '시세 검색 후 JSON만'))
+        for model in runner.DEEPSEEK_MODELS:
+            self.assertFalse(runner.review_allowed(model, '시세 검색 후 JSON만'))
         self.assertFalse(runner.review_allowed(runner.EMBER_MODEL, '공식 자료 검색'))
 
     def test_prefetch_uses_current_public_question_and_keeps_tools_for_gaps(self):
         calls = []
-        review = {'gap': True}
+        review = {'judged': True, 'gap': True}
         def prefetch(request):
             calls.append(request)
             return {'success': True, 'data': {'web': [{'url': 'https://example.org', 'source_excerpt': '원문'}]},
@@ -178,7 +180,19 @@ class QuickResearchTests(unittest.TestCase):
             turn.current_request = text
             self.assertEqual(runner.prefetch_turn(turn, provider, ''), ('', False))
         self.assertEqual(calls, [])
+        turn.research_policy = 'topic_from_quick'
+        for text in ('내 침대가 날 안 놔줘 ㅋㅋ', '오늘은 그냥 들어줘', '우리 아까 확인한 가격 맞아?',
+                     '공식 발표 다시 찾아줘', '네가 말한 그 요금이야?', '방금 말한 거 기억해 줘',
+                     '두 숫자의 차이 계산해 줘', '파이썬 리스트가 뭐야?', '현재 이 답변을 두 문장으로 줄여줘',
+                     '저번 달 내 요금 좀 알려줘', 'what is my current price?', '그 운임은 얼마야?'):
+            turn.current_request = text
+            self.assertEqual(runner.prefetch_turn(turn, provider, ''), ('', False), text)
         turn.current_request = '공식 기차 운임 확인해줘'
+        for marker in (runner.FOLLOWUP_SOURCE_MARKER, runner.COVERAGE_REPAIR_MARKER, runner.REPLY_CHAIN_MARKER,
+                       runner.FOCUS_MARKER, runner.THREAD_HISTORY_MARKER, runner.TOPIC_FACTS_MARKER,
+                       runner.prompt_modules.POST_TIME_MARKER):
+            self.assertEqual(runner.prefetch_turn(turn, provider, marker + 'private'), ('', False), marker)
+        self.assertFalse(calls)
         evidence, ready = runner.prefetch_turn(turn, provider, 'not transmitted')
         self.assertIn('원문', evidence)
         self.assertFalse(ready)
@@ -196,6 +210,12 @@ class QuickResearchTests(unittest.TestCase):
         self.assertIn('다페이위', retry[0]['content'])
         review['gap'] = False
         self.assertTrue(runner.prefetch_turn(turn, provider, '')[1])
+        review['judged'] = False
+        evidence, ready = runner.prefetch_turn(turn, provider, '')
+        self.assertIn('원문', evidence)
+        self.assertFalse(ready)
+        review.clear()
+        self.assertFalse(runner.prefetch_turn(turn, provider, '')[1])
 
     def test_other_models_and_unmarked_requests_keep_their_policy(self):
         quick = runner.QUICK_RESEARCH_HEADER + '질문'
@@ -228,33 +248,32 @@ class QuickResearchTests(unittest.TestCase):
 
 class ResearchBudgetTests(unittest.TestCase):
     def test_complex_research_raises_verified_models_and_resets_effort(self):
-        parser = SimpleNamespace(parse_reasoning_effort=lambda effort: {'enabled': True, 'effort': effort})
-        with patch.dict(sys.modules, hermes_constants=parser):
-            cases = (
-                ('deepseek', 'low', 'medium', 'high', 'medium'),
-                ('sol', 'medium', 'high', 'high', 'medium'),
-                ('astra', 'medium', 'high', 'high', 'medium'),
-                ('opus', 'low', 'medium', 'medium', 'medium'),
-                ('muse', 'low', 'medium', 'medium', 'medium'),
-                ('astra-fast', 'low', 'low', 'low', 'low'),
-                ('sol-ultrafast', 'low', 'low', 'low', 'low'),
-                ('neon', 'low', 'low', 'low', 'low'),
-            )
-            for profile, default, complex_expected, travel_expected, coverage_expected in cases:
-                with self.subTest(profile=profile):
-                    baseline = parser.parse_reasoning_effort(default)
-                    agent = SimpleNamespace(model=runner.PROFILES[profile]['model'],
-                                            reasoning_config=baseline,
-                                            _lab_default_reasoning=baseline,
-                                            _lab_default_max_iterations=8)
-                    runner.configure_market_budget(agent, runner.COMPLEX_RESEARCH_HEADER)
-                    self.assertEqual(agent.reasoning_config['effort'], complex_expected)
-                    runner.configure_market_budget(agent, runner.TRAVEL_RESEARCH_HEADER)
-                    self.assertEqual(agent.reasoning_config['effort'], travel_expected)
-                    runner.configure_market_budget(agent, runner.COVERAGE_RESEARCH_HEADER)
-                    self.assertEqual(agent.reasoning_config['effort'], coverage_expected)
-                    runner.configure_market_budget(agent, runner.QUICK_RESEARCH_HEADER)
-                    self.assertIs(agent.reasoning_config, baseline)
+        parse_effort = lambda effort: {'enabled': True, 'effort': effort}
+        cases = (
+            ('deepseek', 'low', 'medium', 'high', 'medium'),
+            ('sol', 'medium', 'high', 'high', 'medium'),
+            ('astra', 'medium', 'high', 'high', 'medium'),
+            ('opus', 'low', 'medium', 'medium', 'medium'),
+            ('ember', 'low', 'medium', 'medium', 'medium'),
+            ('astra-fast', 'low', 'low', 'low', 'low'),
+            ('sol-ultrafast', 'low', 'low', 'low', 'low'),
+            ('neon', 'low', 'low', 'low', 'low'),
+        )
+        for profile, default, complex_expected, travel_expected, coverage_expected in cases:
+            with self.subTest(profile=profile):
+                baseline = parse_effort(default)
+                agent = SimpleNamespace(model=runner.PROFILES[profile]['model'],
+                                        reasoning_config=baseline,
+                                        _lab_default_reasoning=baseline,
+                                        _lab_default_max_iterations=8)
+                runner.configure_market_budget(agent, runner.COMPLEX_RESEARCH_HEADER)
+                self.assertEqual(agent.reasoning_config['effort'], complex_expected)
+                runner.configure_market_budget(agent, runner.TRAVEL_RESEARCH_HEADER)
+                self.assertEqual(agent.reasoning_config['effort'], travel_expected)
+                runner.configure_market_budget(agent, runner.COVERAGE_RESEARCH_HEADER)
+                self.assertEqual(agent.reasoning_config['effort'], coverage_expected)
+                runner.configure_market_budget(agent, runner.QUICK_RESEARCH_HEADER)
+                self.assertIs(agent.reasoning_config, baseline)
         base_opts = {'reasoning': {'effort': 'medium'}}
         self.assertEqual(
             runner.escalate_synthesis_effort(base_opts, split_effort=True, tools=[{'name': 'web_search'}], has_visual=False)['reasoning']['effort'],
@@ -391,6 +410,29 @@ class ResearchBudgetTests(unittest.TestCase):
         messages = [{'role': 'system', 'content': '정책'}, {'role': 'user', 'content': '마감은?'},
                     {'role': 'assistant', 'tool_calls': [{'id': '1', 'function': {'name': 'web_search'}}]},
                     {'role': 'tool', 'tool_call_id': '1', 'content': 'result'}]
+        dup_hinted = turn.research_messages([{'role': 'user', 'content': '마감은?'}], [{'name': 'web_search'}])
+        self.assertIn('같은 출처가 반복', dup_hinted[0]['content'])
+        turn.web_outcomes['web_extract_failed'] = 2
+        fail_hinted = turn.research_messages([{'role': 'user', 'content': '마감은?'}], [{'name': 'web_extract'}])
+        self.assertIn('원문 추출이 연달아 실패', fail_hinted[0]['content'])
+        history_pair = [{'sender': {'discord_user_id': '1', 'display_name': '테스트', 'is_bot': False},
+                         'user': '표 만들어줘', 'assistant': '표다냐.', 'at': '2026-12-18 08:32 KST'}]
+        hist_query = ('요청 기준 한국 시각: 2026-12-18T08:36:00+09:00\n'
+                      + runner.HISTORY_MARKER + json.dumps(history_pair, ensure_ascii=False) + '\n\n'
+                      + runner.CURRENT_MARKER
+                      + json.dumps({'sender': history_pair[0]['sender'], 'user': '방금 표 기준은?'}, ensure_ascii=False))
+        stripped, hist_msgs = runner.split_conversation_history(hist_query)
+        self.assertNotIn(runner.HISTORY_MARKER, stripped)
+        self.assertIn('시각=2026-12-18 08:32 KST', hist_msgs[0]['content'])
+        bad_hist = hist_query.replace('2026-12-18 08:32 KST', 'yesterday')
+        self.assertEqual(runner.split_conversation_history(bad_hist), (bad_hist, []))
+        self.assertTrue(runner.chart_tools.STRUCTURED_COMPARISON.search('각 서비스의 상시 에이전트 정리해줘'))
+        frame = ('요청 기준 한국 시각: 2026-12-18 22:00:00+09:00\n',
+                 {'sender': {'discord_user_id': '1', 'display_name': '테스트', 'is_bot': False}, 'user': '마감은?'})
+        yaniko_synth = runner.synthesis_messages('yaniko', frame, '\n발췌', messages)
+        self.assertIn(runner.DEEPSEEK_VOICE_REMINDER, yaniko_synth[0]['content'])
+        dafeiyu_synth = runner.synthesis_messages('dafeiyu', frame, '\n발췌', messages)
+        self.assertNotIn(runner.DEEPSEEK_VOICE_REMINDER, dafeiyu_synth[0]['content'])
         final = turn.research_messages(messages, [])
         self.assertEqual([m['role'] for m in final], ['system', 'user'])
         self.assertIn('마감은?', final[-1]['content'])
@@ -422,7 +464,7 @@ class ResearchBudgetTests(unittest.TestCase):
             self.assertIn('요청한 형식', messages[0]['content'])
             return {'tools': [], 'tool_choice': 'none'}
 
-        agent = SimpleNamespace(model='muse-ember-1.1-free', _build_api_kwargs=build_kwargs,
+        agent = SimpleNamespace(model=runner.EMBER_MODEL, _build_api_kwargs=build_kwargs,
                                 _execute_tool_calls=lambda: None, max_iterations=8,
                                 run_budget_seconds=120, reasoning_config={'effort': 'low'})
         before = agent._execute_tool_calls
@@ -481,14 +523,14 @@ class ResearchBudgetTests(unittest.TestCase):
                     agent._build_api_kwargs([{'role': 'user', 'content': prompt}])
                     return {'final_response': '{"glasses":17}'} if completed else native_error
 
-                agent = SimpleNamespace(model='muse-ember-1.1-free', max_iterations=8, run_budget_seconds=120,
+                agent = SimpleNamespace(model=runner.EMBER_MODEL, max_iterations=8, run_budget_seconds=120,
                                         reasoning_config={'effort': 'low'}, run_conversation=synthesize,
                                         _build_api_kwargs=build_kwargs, _execute_tool_calls=lambda: None,
                                         _memory_store=SimpleNamespace(memory_entries=[], user_entries=[]),
+                                        _web_provider=provider,
                                         close=lambda: None)
                 output = io.BytesIO()
-                with (patch.dict(sys.modules, {'agent.web_search_registry': registry}),
-                      patch.object(runner, 'create_agent', return_value=agent),
+                with (patch.object(runner, 'create_agent', return_value=agent),
                       patch.object(runner, 'verify_tools'),
                       patch.object(runner, 'run_with_halt', wraps=runner.run_with_halt) as halt,
                       patch.object(runner, 'run_model_conversation', side_effect=run_with_tools) as original):

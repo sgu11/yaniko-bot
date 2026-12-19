@@ -1,7 +1,7 @@
 """Oracle operator acceptance through installed Conversation -> worker -> native.
 Drain relay first. Synthetic requests only; network send is mocked. No model
 selection changes, retries, live history reads, or memory writes are requested.
-Run --live (all five models), or --live --luna-only on the second stack.
+Run --live for all selectable models, or add --profiles to narrow the check.
 """
 import asyncio
 import argparse
@@ -20,11 +20,10 @@ from unittest.mock import AsyncMock
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--live', action='store_true')
-parser.add_argument('--luna-only', action='store_true')
 parser.add_argument('--search', action='store_true')
 parser.add_argument('--conversation-style', action='store_true')
 parser.add_argument('--paragraphs', action='store_true')
-parser.add_argument('--profiles', nargs='+', choices=('luna','sol','sol-ultrafast','astra','deepseek','muse'))
+parser.add_argument('--profiles', nargs='+', choices=('deepseek', 'deepseek-fast', 'astra', 'ember', 'helium'))
 args = parser.parse_args()
 if not args.live or os.getuid() != 0:
     raise SystemExit('Oracle root operator --live required; drain relay first')
@@ -61,7 +60,7 @@ async def idle():
 async def main():
     await idle()
     before = await r.worker_model()
-    profiles = tuple(args.profiles) if args.profiles else (('luna',) if args.luna_only or args.search else ('luna', 'sol', 'astra', 'deepseek', 'muse'))
+    profiles = args.profiles or ((before,) if args.search else model_profiles.SELECTABLE_PROFILES)
     sender = {'discord_user_id': '10000000000000001', 'display_name': 'synthetic operator', 'is_bot': False}
     channel = SimpleNamespace(send=AsyncMock())
     for profile in profiles:

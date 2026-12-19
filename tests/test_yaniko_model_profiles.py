@@ -26,7 +26,13 @@ class ProfileTests(unittest.TestCase):
     def test_unknown_or_expanded_selection_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)/'selection.json'
-            for value in ({'profile':'other'}, {'profile':'deepseek','host':'attacker'}, []):
+            self.assertEqual(profiles.SELECTABLE_PROFILES, ('deepseek', 'deepseek-fast', 'astra', 'ember', 'helium'))
+            self.assertEqual(load('apply_settings', 'apply-profile.py').PROFILES['model'], profiles.SELECTABLE_PROFILES)
+            for alias in profiles.SELECTABLE_PROFILES:
+                p.write_text(json.dumps({'profile': alias}))
+                self.assertEqual(profiles.selected_profile(p)['name'], alias)
+            for value in ({'profile':'other'}, {'profile':'deepseek','host':'attacker'}, [],
+                          {'profile':'muse'}, {'profile':'mimo'}, {'profile':'astra-fast'}, {'profile':[]}):
                 p.write_text(json.dumps(value))
                 with self.assertRaises(ValueError):profiles.selected_profile(p)
 
@@ -53,7 +59,7 @@ class ProfileTests(unittest.TestCase):
                 headers=proxy.upstream_headers(incoming,'fixture')
                 self.assertEqual(headers['Authorization'],'Bearer fixture')
                 self.assertNotIn('Host',headers)
-                if name in ('muse', 'mimo', 'ember'):
+                if profile['provider'] == 'opencode-go':
                     self.assertEqual(headers['x-opencode-session'],'synthetic')
                     for user_agent in ('HermesAgent/fixture', 'Yaniko-Bot-Verify/fixture'):
                         verified = proxy.upstream_headers(dict(incoming, **{'User-Agent': user_agent}), 'fixture')

@@ -46,7 +46,7 @@ def expected_mounts(data_root, config_root):
         "/opt/yaniko-bot/capabilities.py": ("/srv/yaniko-bot/artifacts/capabilities.py", False),
         "/opt/yaniko-bot/whalechan": ("/srv/yaniko-bot/artifacts/whalechan", False),
         "/opt/yaniko-bot/bundled-plugins": (config_root + "/bundled-plugins", False),
-        "/opt/hermes/plugins/web/keyless_mcp.py": ("/srv/yaniko-bot/artifacts/keyless_mcp.py", False),
+        "/opt/yaniko-bot/yaniko_runtime": ("/srv/yaniko-bot/artifacts/yaniko_runtime", False),
     }
     mounts["/opt/data/skills"] = (config_root + "/skills", False)
     mounts["/opt/yaniko-bot/x_post.py"] = ("/srv/yaniko-bot/artifacts/x_post.py", False)
@@ -126,12 +126,8 @@ def safe_tool_checks(names):
     return len(names) == 16 and set(names) == {"web_search", "web_extract", "cpa_x_search", "x_read_post", "x_account_timeline", "memory", "convert_time", "generate_image", "get_market_history", "get_statistics", "render_chart", "render_pele", "render_table", "geocode_place", "get_route", "render_map"}
 
 def safe_plugin_checks(view):
-    target = "/opt/hermes/plugins/web/exa"
-    return (sorted(os.listdir(view)) == ["convert-time", "cpa-image", "cpa-x-search", "data-chart", "exa", "web-broker", "x-cookie-search"]
-            and os.path.islink(view + "/exa") and os.readlink(view + "/exa") == target
-            and os.path.isdir(target) and bool(os.statvfs(view).f_flag & os.ST_RDONLY)
-            and bool(os.statvfs(target).f_flag & os.ST_RDONLY)
-            and not os.access(target, os.W_OK, effective_ids=True)
+    return (sorted(os.listdir(view)) == ["convert-time", "cpa-image", "cpa-x-search", "data-chart", "web-broker", "x-cookie-search"]
+            and bool(os.statvfs(view).f_flag & os.ST_RDONLY)
             and all(stat.S_ISDIR(os.lstat(view + "/" + name).st_mode)
                     and sorted(os.listdir(view + "/" + name)) == ["__init__.py", "plugin.yaml"]
                     for name in ("x-cookie-search", "convert-time", "cpa-image", "cpa-x-search", "web-broker", "data-chart")))
@@ -160,7 +156,8 @@ try:
     checks["runtime_cpu_two"] = quota != "max" and int(quota) == 2 * int(period)
 except (OSError, ValueError):
     checks["runtime_cpu_two"] = False
-for directory in ("/opt/hermes", "/opt/data/skills", "/opt/data/plugins", "/opt/data/hooks", "/opt/data/cron", "/opt/data/profiles", "/opt/yaniko-bot/bundled-plugins", "/opt/yaniko-bot/bundled-plugins/x-cookie-search"):
+checks["hermes_runtime_absent"] = not os.path.lexists("/opt/hermes")
+for directory in ("/opt/yaniko-bot/yaniko_runtime", "/opt/data/skills", "/opt/data/plugins", "/opt/data/hooks", "/opt/data/cron", "/opt/data/profiles", "/opt/yaniko-bot/bundled-plugins", "/opt/yaniko-bot/bundled-plugins/x-cookie-search"):
     filename = directory + "/.isolation-check-" + uuid.uuid4().hex
     denied = False
     try:
@@ -169,7 +166,7 @@ for directory in ("/opt/hermes", "/opt/data/skills", "/opt/data/plugins", "/opt/
     except OSError as exc:
         denied = exc.errno in (errno.EROFS, errno.EACCES, errno.EPERM)
     checks["immutable_" + directory] = denied
-for path in ("/etc/yaniko-bot/model-profile.json", "/etc/yaniko-bot/image-profile.json", "/opt/yaniko-bot/model_profiles.py", "/opt/yaniko-bot/image_profiles.py", "/opt/yaniko-bot/generated_image.py", "/opt/yaniko-bot/bundled-plugins/cpa-image/__init__.py", "/opt/yaniko-bot/bundled-plugins/cpa-image/plugin.yaml", "/opt/data/config.yaml", "/opt/data/.env", "/opt/data/SOUL.md", "/opt/yaniko-bot/socket-bridge.py", "/opt/yaniko-bot/discord-turn.py", "/opt/yaniko-bot/capabilities.py", "/opt/hermes/plugins/web/keyless_mcp.py", "/opt/yaniko-bot/bundled-plugins/x-cookie-search/__init__.py", "/opt/yaniko-bot/bundled-plugins/x-cookie-search/plugin.yaml", "/opt/yaniko-bot/bundled-plugins/convert-time/__init__.py", "/opt/yaniko-bot/bundled-plugins/convert-time/plugin.yaml"):
+for path in ("/etc/yaniko-bot/model-profile.json", "/etc/yaniko-bot/image-profile.json", "/opt/yaniko-bot/model_profiles.py", "/opt/yaniko-bot/image_profiles.py", "/opt/yaniko-bot/generated_image.py", "/opt/yaniko-bot/bundled-plugins/cpa-image/__init__.py", "/opt/yaniko-bot/bundled-plugins/cpa-image/plugin.yaml", "/opt/data/config.yaml", "/opt/data/.env", "/opt/data/SOUL.md", "/opt/yaniko-bot/socket-bridge.py", "/opt/yaniko-bot/discord-turn.py", "/opt/yaniko-bot/capabilities.py", "/opt/yaniko-bot/yaniko_runtime/__init__.py", "/opt/yaniko-bot/yaniko_runtime/agent.py", "/opt/yaniko-bot/yaniko_runtime/keyless_exa.py", "/opt/yaniko-bot/yaniko_runtime/memory.py", "/opt/yaniko-bot/yaniko_runtime/tools.py", "/opt/yaniko-bot/yaniko_runtime/wire.py", "/opt/yaniko-bot/bundled-plugins/x-cookie-search/__init__.py", "/opt/yaniko-bot/bundled-plugins/x-cookie-search/plugin.yaml", "/opt/yaniko-bot/bundled-plugins/convert-time/__init__.py", "/opt/yaniko-bot/bundled-plugins/convert-time/plugin.yaml"):
     checks["readonly_" + path] = os.path.isfile(path) and stat.S_ISREG(os.lstat(path).st_mode) and bool(os.statvfs(path).f_flag & os.ST_RDONLY) and not os.access(path, os.W_OK, effective_ids=True)
 for path in ("/opt/data/skills/prompt_modules.py", "/opt/data/skills/pele-visualization/SKILL.md",
               "/opt/yaniko-bot/chart_tools.py", "/opt/yaniko-bot/statistical_sources.py", "/opt/yaniko-bot/bundled-plugins/data-chart/__init__.py", "/opt/yaniko-bot/bundled-plugins/data-chart/plugin.yaml",
@@ -194,6 +191,9 @@ checks["provider_env_dummy_only"] = all(os.environ.get(name) == "yaniko-bot-prox
 checks["provider_base_loopback"] = all(os.environ.get(name) == "http://127.0.0.1:18080/v1" for name in ("OPENCODE_GO_BASE_URL", "OPENAI_BASE_URL"))
 checks["web_proxy_loopback"] = all(os.environ.get(name) == "http://127.0.0.1:18080" for name in ("HTTP_PROXY", "HTTPS_PROXY")) and os.environ.get("NO_PROXY") == "127.0.0.1,localhost"
 checks["restricted_plugin_environment"] = "HERMES_SAFE_MODE" not in os.environ and os.environ.get("HERMES_BUNDLED_PLUGINS") == "/opt/yaniko-bot/bundled-plugins" and os.environ.get("HERMES_ENABLE_PROJECT_PLUGINS") == "0"
+checks["managed_scope_config_absent"] = not os.path.lexists("/etc/hermes/config.yaml") and not os.path.lexists("/etc/hermes/.env")
+checks["managed_scope_override_absent"] = not os.environ.get("HERMES_MANAGED_DIR")
+checks["lazy_installs_disabled"] = os.environ.get("HERMES_DISABLE_LAZY_INSTALLS") == "1"
 try:
     view = "/opt/yaniko-bot/bundled-plugins"
     checks["exact_plugin_view"] = safe_plugin_checks(view)
@@ -201,14 +201,14 @@ except OSError:
     checks["exact_plugin_view"] = False
 checks["effective_tools_web_x_and_memory_only"] = False
 try:
-    sys.path.insert(0, "/opt/hermes")
+    sys.path.insert(0, "/opt/yaniko-bot")
     with open(os.devnull, "w") as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
-        from hermes_cli.config import load_config
-        config = load_config()
-        from hermes_cli.plugins import discover_plugins
-        discover_plugins()
-        from model_tools import get_tool_definitions
-        definitions = get_tool_definitions(enabled_toolsets=config["platform_toolsets"]["cli"], disabled_toolsets=config["agent"]["disabled_toolsets"], quiet_mode=True)
+        from pathlib import Path as _Path
+        from yaniko_runtime.memory import MemoryStore
+        from yaniko_runtime.tools import build_discord_registry
+        store = MemoryStore(_Path("/tmp"))
+        reg, _prov = build_discord_registry(memory_store=store, brief_match=False)
+        definitions = reg.definitions(["web", "cpa_x_search", "memory", "convert_time", "cpa_image", "data_chart"])
     checks["effective_tools_web_x_and_memory_only"] = safe_tool_checks([tool["function"]["name"] for tool in definitions])
 except Exception:
     pass
@@ -280,7 +280,7 @@ def main():
         checks = inspect_checks(info, rootless, args.image_id, args.uid, expected_mounts(args.data_root, args.config_root))
         if all(checks.values()):
             targets = ["1.1.1.1", "169.254.169.254", str(args.oracle_address), "2606:4700:4700::1111"]
-            runtime = docker("exec", "-i", info["id"], "/opt/hermes/.venv/bin/python", "-I", "-", str(args.uid), json.dumps(targets), "skipped" if args.skip_bridge_health else "required", stdin=RUNTIME)
+            runtime = docker("exec", "-i", info["id"], "/usr/local/bin/python", "-I", "-", str(args.uid), json.dumps(targets), "skipped" if args.skip_bridge_health else "required", stdin=RUNTIME)
             checks.update(runtime)
         else:
             checks["runtime_probes"] = False

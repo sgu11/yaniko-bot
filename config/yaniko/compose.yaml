@@ -1,10 +1,10 @@
 name: yaniko-bot
 services:
   hermes:
-    image: docker.io/nousresearch/hermes-agent@sha256:2223ae201f9b5994468d6e6ec499fc92cfb4a451592c013a02d314ffdaafd860
+    image: local/yaniko-bot-runtime:lightweight
     platform: linux/arm64
     user: "10000:10000"
-    entrypoint: ["/opt/hermes/.venv/bin/python", "/opt/yaniko-bot/socket-bridge.py"]
+    entrypoint: ["/usr/local/bin/python", "/opt/yaniko-bot/socket-bridge.py"]
     command: ["--help"]
     working_dir: /workspace
     init: true
@@ -29,8 +29,8 @@ services:
       HERMES_BUNDLED_PLUGINS: /opt/yaniko-bot/bundled-plugins
       HERMES_ENABLE_PROJECT_PLUGINS: "0"
       HERMES_DISABLE_LAZY_INSTALLS: "1"
-      HERMES_LAZY_INSTALL_TARGET: /opt/hermes/disabled-lazy-packages
       HERMES_TUI: "0"
+      XDG_RUNTIME_DIR: /tmp
       OPENCODE_GO_BASE_URL: http://127.0.0.1:18080/v1
       OPENCODE_GO_API_KEY: yaniko-bot-proxy
       OPENAI_BASE_URL: http://127.0.0.1:18080/v1
@@ -109,8 +109,8 @@ services:
         read_only: true
         bind: {create_host_path: false}
       - type: bind
-        source: /srv/yaniko-bot/artifacts/keyless_mcp.py
-        target: /opt/hermes/plugins/web/keyless_mcp.py
+        source: /srv/yaniko-bot/artifacts/yaniko_runtime
+        target: /opt/yaniko-bot/yaniko_runtime
         read_only: true
         bind: {create_host_path: false}
       - type: bind
@@ -181,5 +181,4 @@ services:
     labels:
       com.centurylinklabs.watchtower.enable: "false"
       yaniko.owner: yaniko
-      yaniko.upstream.version: v0.23.4
-      yaniko.upstream.revision: 8fc0374447313e276f6b9a2764bfc750190c966a
+      yaniko.runtime: yaniko-python-lightweight

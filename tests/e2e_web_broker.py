@@ -38,6 +38,15 @@ def main():
     web = load('web_broker', args.source / 'config/yaniko/bundled-plugins/web-broker/__init__.py' if args.source else helpers / 'web_broker.py')
     proxy = load('web_broker_proxy', helpers / 'model-proxy.py' if args.source else Path('/usr/local/libexec/yaniko-bot-model-proxy'))
     assert proxy.web_broker is web
+    for limit in (1800, 2800):
+        for question, clause in (('청소년은 얼마야 site:example.org', '청소년 운임은 800원으로 동결. 정기권은 제외.'),
+                                 ('child fare', 'The child fare remains 800 won. Season passes are excluded.')):
+            assert web.evidence_excerpt(question, clause, limit) == clause
+            for offset in (-18, -5, 0, 10):
+                # Move a word or its condition across a fixed excerpt boundary.
+                body = ('가' * (limit * 3 + offset) + clause + '나' * limit)
+                excerpt = web.evidence_excerpt(question, body, limit)
+                assert len(excerpt) <= limit and excerpt.count(clause) == 1
     hit = {'url': 'https://api-docs.deepseek.com/quick_start/pricing/', 'title': '가격표',
            'content': 'DeepSeek V4.1 Flash 가격', 'engines': ['google cse']}
     observed = []
@@ -176,6 +185,9 @@ def main():
             review = {'query': '전기요금', 'limit': 3, 'review': True}
             request('/v1/web/search', {**review, 'review': 1}, expected=400)
             request('/v1/web/search', {**review, 'documents': ['untrusted']}, expected=400)
+            request('/v1/web/search', {**review, 'model': web.GEMINI_DECISION_MODEL}, expected=400)
+            request('/v1/web/search', {**review, 'cross_check': 1}, expected=400)
+            request('/v1/web/search', {'query': '운임', 'limit': 3, 'cross_check': True}, expected=400)
             with patch.object(proxy.http.client, 'HTTPSConnection') as https:
                 conn = https.return_value
                 conn.sock = None
@@ -202,10 +214,26 @@ def main():
                 request('/v1/web/search-supplement', supplement, expected=429, prefix=prefix)
                 assert conn.request.call_count == 2
                 server.release_usage_turn(turn)
+                # A shortened search retains the turn's constraints. Reject Jev receipts for Gemini.
+                for model in ('gemini-decision-2', 'jev-1.14'):
+                    assert server.register_usage_turn(turn, 'other')
+                    conn.reset_mock()
+                    conn.getresponse.side_effect = [proxy.BufferedResponse(200, 'application/json', json.dumps({
+                        'model': model, 'answers': {'0': {'type': 'noul', 'noul': 0.9},
+                                                    'enough': {'type': 'noul', 'noul': 0.9}}
+                    }).encode())]
+                    data = request('/v1/web/search', {**review, 'cross_check': True}, prefix=prefix)
+                    assert data['metadata']['review']['judged'] == (model == 'gemini-decision-2')
+                    assert not data['metadata']['review']['gap'] and data['data']['web'][0]['source_excerpt']
+                    assert conn.request.call_count == 1
+                    body = json.loads(conn.request.call_args.args[2])
+                    assert body['model'] == web.GEMINI_DECISION_MODEL and body['state'] == judge['state']
+                    server.release_usage_turn(turn)
                 assert server.register_usage_turn(turn, 'other')
                 conn.getresponse.side_effect = TimeoutError()
-                data = request('/v1/web/search', review, prefix=prefix)
+                data = request('/v1/web/search', {**review, 'query': '전기요금 분기별 비교'}, prefix=prefix)
                 assert not data['metadata']['review']['judged'] and data['data']['web'][0]['source_excerpt']
+                assert json.loads(conn.request.call_args.args[2])['model'] == web.GEMINI_DECISION_MODEL
                 server.release_usage_turn(turn)
             batch = {'query': 'Python TaskGroup 공식', 'limit': 3, 'prefetch': True}
             request('/v1/web/search', batch, expected=429)
@@ -216,8 +244,11 @@ def main():
                 conn.sock = None
                 conn.getresponse.side_effect = [
                     proxy.BufferedResponse(200, 'application/json', json.dumps({
-                        'model': web.PLANNER_MODEL, 'choices': [{'finish_reason': 'stop', 'message': {
-                            'content': json.dumps({'queries': ['Python task groups', 'http://localhost/']})}}]
+                        'model': web.PLANNER_MODEL, 'status': 'completed',
+                        'output': [{'type': 'message', 'content': [{'type': 'output_text',
+                            'text': json.dumps({'queries': ['Python task groups', 'http://localhost/']})}]}],
+                        'usage': {'input_tokens': 40, 'output_tokens': 12,
+                                  'output_tokens_details': {'reasoning_tokens': 0}},
                     }).encode()),
                     proxy.BufferedResponse(200, 'application/json', json.dumps({
                         'model': 'jev-1.14', 'answers': {
@@ -228,8 +259,10 @@ def main():
                 data = request('/v1/web/search', batch, prefix=prefix)
                 assert data['metadata']['searches'] == 2 and data['metadata']['review']['judged']
                 assert data['data']['web'][0]['source_excerpt']
-                assert [c.args[1] for c in conn.request.call_args_list] == ['/v1/chat/completions', '/v1/systemone']
-                assert json.loads(conn.request.call_args_list[0].args[2])['thinking'] == {'type': 'disabled'}
+                assert [c.args[1] for c in conn.request.call_args_list] == ['/v1/responses', '/v1/systemone']
+                planner_body = json.loads(conn.request.call_args_list[0].args[2])
+                assert planner_body['reasoning'] == {'effort': 'none'} and planner_body['store'] is False
+                assert planner_body['text'] == {'format': {'type': 'json_object'}}
                 request('/v1/web/search', batch, expected=429, prefix=prefix)
                 server.release_usage_turn(turn)
                 assert server.register_usage_turn(turn, 'other')

@@ -1,16 +1,18 @@
-"""Native MCP HTTP transport acceptance inside the pinned Hermes container.
+"""Native MCP HTTP transport acceptance for yaniko_runtime.keyless_exa.
 
-Run via stdin with the container's Python from /opt/hermes. Exercises the actual
-installed module against a loopback server; no external search or Discord send.
+Exercises the source runtime module against a loopback server; no external
+search or Discord send.
 """
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 import sys
 import threading
 
-sys.path.insert(0, '/opt/hermes')
-from plugins.web.keyless_mcp import KeylessMCPError, mcp_call
-from plugins.web import keyless_mcp
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts/yaniko'))
+from yaniko_runtime import keyless_exa as keyless_mcp
+from yaniko_runtime.keyless_exa import KeylessMCPError, mcp_call
 
 
 TEXT = '한국어 수업\u0085다음\u2028문장\u2029끝'

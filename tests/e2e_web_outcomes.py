@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 root = Path(__file__).resolve().parents[1]
@@ -48,6 +49,30 @@ events = [worker.decode_event(line, 1) for line in wire.splitlines()]
 metrics = events[0]
 assert metrics['tool_calls_completed'] == 8 and sum(metrics['web_outcomes'].values()) == 8
 assert events[1]['text'] == 'public final' and metrics['research_policy'] == 'topic_from_quick'
+overlap = runner.TurnResult(io.BytesIO(), 1, 0)
+with patch.object(runner.time, 'monotonic', side_effect=[1, 2, 4, 5, 7, 8, 9]):
+    overlap.tool_started('a', 'web_search', {})
+    overlap.tool_started('b', 'web_search', {})
+    overlap.tool_completed('b', 'web_search', {}, fixtures[0][1])
+    overlap.tool_completed('a', 'web_search', {}, fixtures[0][1])
+    overlap.tool_started('c', 'web_extract', {})
+    overlap.tool_completed('c', 'web_extract', {}, fixtures[4][1])
+    overlap.emit_metrics(0)
+timing = worker.decode_event(overlap.output.getvalue(), 1)
+assert timing['tool_ms'] == 7000 and timing['tool_wall_ms'] == 5000 and timing['turn_ms'] == 9000
+active = runner.TurnResult(io.BytesIO(), 1, 0)
+with patch.object(runner.time, 'monotonic', side_effect=[1, 3]):
+    active.tool_started('pending', 'web_extract', {})
+    active.emit_metrics(0)
+partial = worker.decode_event(active.output.getvalue(), 1)
+assert partial['tool_wall_ms'] == 2000 and partial['tool_ms'] == 0 and partial['tool_calls_completed'] == 0
+for bad in (True, -1, 9001, 'PRIVATE'):
+    try:
+        worker.decode_event(json.dumps({**timing, 'sequence': 1, 'tool_wall_ms': bad}).encode(), 1)
+    except worker.TurnError:
+        pass
+    else:
+        raise AssertionError('invalid wall time accepted')
 output = io.BytesIO()
 complex_turn = runner.TurnResult(output, 1, time.monotonic())
 complex_turn.research_policy = 'complex'
@@ -126,18 +151,24 @@ for bad in ({'private_query': 1}, {'web_search_ok': True}, {'web_search_ok': 257
         pass
     else:
         raise AssertionError('invalid metrics accepted')
-legacy = {key: value for key, value in metrics.items() if key not in {'web_outcomes', 'research_policy'}}
+legacy = {key: value for key, value in metrics.items() if key not in {'web_outcomes', 'research_policy', 'tool_wall_ms'}}
 worker.decode_event(json.dumps({**legacy, 'sequence': 1}).encode(), 1)
 quick = runner.TurnResult(io.BytesIO(), 2, time.monotonic())
 tools = [{'name': 'web_search'}, {'name': 'web_extract'},
          {'type': 'function', 'function': {'name': 'web_extract'}}]
+quick.agent = SimpleNamespace(tools=tools)
+assert quick.quick_research_tools(None) == tools
 assert quick.quick_research_tools(tools) == tools
 quick.tool_started('search', 'web_search', {})
 quick.tool_completed('search', 'web_search', {}, fixtures[0][1])
 assert quick.quick_research_tools(tools) == tools[1:]
+assert quick.quick_research_tools(None) == tools[1:]
+assert quick.quick_research_tools([]) == []
+assert quick.quick_research_tools(tools[:1]) == []
 quick.tool_started('extract', 'web_extract', {})
 quick.tool_completed('extract', 'web_extract', {}, fixtures[6][1])
 assert quick.quick_research_tools(tools) == []
+assert quick.quick_research_tools(None) == []
 visuals = [{'name': 'render_table'}, {'type': 'function', 'function': {'name': 'render_pele'}}]
 assert quick.quick_research_tools([*tools, *visuals]) == visuals
 x_tools = [{'name': 'cpa_x_search'}, {'name': 'x_account_timeline'}, {'name': 'x_read_post'}]

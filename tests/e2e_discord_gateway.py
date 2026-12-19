@@ -57,15 +57,24 @@ async def contextual_reply(app, text, ident):
     parent.author.id = USER + 1
     parent.content = '책 읽는 고양이가 도서관장이 됐다.'
     parent.attachments = [NS()]
-    event.reference = NS(channel_id=C4, message_id=parent.id)
+    older = message(G3, C4, '도서관의 첫 번째 규칙', ident - 2)
+    oldest = message(G3, C4, '도서관이 문을 열었다', ident - 3)
+    older.reference = NS(channel_id=C4, message_id=oldest.id, resolved=oldest)
+    foreign = message(G3, C4 + 1, '다른 채널에서 온 내용', older.id)
+    parent.reference = NS(channel_id=C4, message_id=older.id, resolved=foreign)
+    event.reference = NS(channel_id=C4, message_id=parent.id, resolved=parent)
+    fetched = []
     async def fetch(identifier):
-        assert identifier == parent.id
-        return parent
+        fetched.append(identifier)
+        assert identifier == older.id
+        return older
     event.channel.fetch_message = fetch
     await app.handle(event, BOT, None)
     assert observed[-1][0] == gateway.worker_path(3)
     prompt = observed[-1][1]
     assert parent.content in prompt and r.DEFAULT_IMAGE_INSTRUCTION not in prompt
+    assert fetched == [older.id] and foreign.content not in prompt
+    assert prompt.index(oldest.content) < prompt.index(older.content) < prompt.index(parent.content)
     assert str(USER + 1) in prompt and str(USER) in prompt
     assert r.topic_action(text or r.CONTEXT_MENTION) in prompt
     assert sent[-1][0] == C4

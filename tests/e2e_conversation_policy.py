@@ -104,6 +104,21 @@ def wire_and_evidence():
                                         followup_source='단가 10원으로 계산', complex_research=True)
     assert prompt.policy == 'complex' and relay.FOLLOWUP_SOURCE_MARKER in prompt.body
     assert runner.current_frame(prompt)[1]['user'] == '다시 해봐'
+    conversation = relay.Conversation()
+    chain = [{'text': '첫 기록'}, {'text': '직접 답장'}]
+    def reply_body():
+        return conversation.query('요약', sender, reply_chain=chain, topic_guidance='').body
+    chain[0]['text'] += '가' * (relay.MAX_QUERY - len(reply_body()))
+    assert len(reply_body()) == relay.MAX_QUERY
+    assert runner.quoted_json(reply_body(), runner.REPLY_CHAIN_MARKER) == chain
+    chain[0]['text'] += '가'
+    assert runner.quoted_json(reply_body(), runner.REPLY_CHAIN_MARKER) == chain[-1:]
+    chain = [{'text': str(i) + '📕"가' * 220} for i in range(64)]
+    body = reply_body()
+    kept = runner.quoted_json(body, runner.REPLY_CHAIN_MARKER)
+    assert 1 < len(kept) < len(chain) and kept == chain[-len(kept):] and relay.fits_query(body)
+    longer = body.replace(conversation.encode(kept), conversation.encode(chain[-len(kept)-1:]))
+    assert not relay.fits_query(longer)
     for policy in ('standard', 'comparison', 'complex', 'quick', 'topic_from_quick'):
         turn = runner.TurnResult(io.BytesIO(), 1, time.monotonic())
         turn.research_policy = policy

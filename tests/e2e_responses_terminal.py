@@ -15,11 +15,11 @@ import uuid
 
 
 MODELS = {
-    'ember': ('muse-ember-1.1-free', 'opencode-go/muse-ember-1.1-free'),
+    'ember': ('muse-ember-1.1', 'opencode-go/muse-ember-1.1'),
     'sol': ('gpt-6.2-sol', 'cpa/gpt-6.2-sol'),
 }
 SERVED_MODELS = {name for pair in MODELS.values() for name in pair} | {
-    'openai/gpt-6-luna', 'opencode-go/muse-spark-1.3-contributor',
+    'openai/gpt-6-luna',
 }
 TERMINAL_EVENTS = ('response.completed', 'response.incomplete', 'response.failed',
                    'response.cancelled', 'error')

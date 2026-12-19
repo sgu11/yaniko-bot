@@ -111,10 +111,14 @@ async def run(args):
         answers.append((str(text), failed))
         return NS(id=100 + len(answers), channel=channel)
 
-    async def handle(event, *, live=False):
-        async def live_broker(query, images=None, **kwargs):
-            return await relay.broker_query(query, images, origin='other')
-        app = relay.Relay(settings, broker=live_broker if live else broker)
+    async def handle(event, *, live=False, caption=None):
+        async def answer(query, images=None, **kwargs):
+            if caption:
+                assert caption in query and relay.DEFAULT_IMAGE_INSTRUCTION not in query
+            if live:
+                return await relay.broker_query(query, images, origin='other')
+            return await broker(query, images, **kwargs)
+        app = relay.Relay(settings, broker=answer)
         with redirect_stdout(io.StringIO()), patch.object(aiohttp.ClientSession, 'get', get):
             await app.handle(event, bot_id, send)
         assert answers and answers[-1][1] is False
@@ -136,6 +140,25 @@ async def run(args):
     await handle(event, live=bool(args.worker_socket))
     assert channel.fetch_message.await_args_list[-1].args == (source.id,)
     print('PASS: explicit reply to static WebP reaches ' + ('native worker OCR' if args.worker_socket else 'the answer'))
+
+    png, jpg = attachment(fixture('PNG'), 'image/png'), attachment(fixture('JPEG'), 'image/jpeg')
+    for resolved, files in ((True, [png]), (False, [png, jpg])):
+        source = message(files)
+        source.content = '방금 도착한 안내판이야.'
+        source.author.id = user_id + 10
+        channel.fetch_message.reset_mock()
+        reference = NS(message_id=source.id, channel_id=channel_id, resolved=source if resolved else None)
+        event = message(reference=reference)
+        event.content = f'<@{bot_id}> 뭐라고 적혀 있어? 영문과 숫자만 그대로 답해줘.'
+        count = len(downloads)
+        await handle(event, live=resolved and bool(args.worker_socket), caption=source.content)
+        assert downloads[count:] == [item.url for item in source.attachments]
+        if resolved:
+            channel.fetch_message.assert_not_awaited()
+        else:
+            channel.fetch_message.assert_awaited_once_with(source.id)
+    assert len(calls[-1]) == 2
+    print('PASS: captioned mention replies read embedded and fetched parent files in order, without an image keyword')
 
     baseline = len(calls)
     for raw, mime in ((fixture('WEBP', animated=True), 'image/webp'),

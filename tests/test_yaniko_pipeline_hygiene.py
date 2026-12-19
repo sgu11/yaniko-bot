@@ -71,9 +71,11 @@ class PipelineHygieneTests(unittest.TestCase):
         self.assertFalse(turn.is_x_turn('오늘 점심 뭐 먹을까?'))
         self.assertTrue(turn.is_x_turn('https://x.com/user/status/123 번역해줘'))
         self.assertTrue(turn.is_x_turn('트위터 반응 찾아봐'))
-        for alias in (k for k in model_profiles.PROFILES if not k.endswith(('-fast', '-ultrafast'))):
-            self.assertIn(alias, capabilities.FEATURES['model_switch'])
-            self.assertIn(f'`/model {alias}`', relay.MODEL_HELP)
+        self.assertEqual(model_profiles.SELECTABLE_PROFILES, ('deepseek', 'deepseek-fast', 'astra', 'ember', 'helium'))
+        for alias in model_profiles.SELECTABLE_PROFILES:
+            label = capabilities.model_command_label(alias)
+            self.assertIn(label, capabilities.FEATURES['model_switch'])
+            self.assertIn(f'`/model {label}`', relay.MODEL_HELP)
         self.assertFalse(hasattr(relay, 'SELECTED_MODEL'))
 
     def test_x_evidence_single_encoding_reply_chain_and_attachments(self):

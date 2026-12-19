@@ -26,7 +26,8 @@ sys.path.insert(0, '/usr/local/libexec/yaniko-bot-discord')
 import video_analysis
 import voice_tts
 import x_post
-from model_profiles import DISCORD_PERSONAS, PROFILES, RETIRED_PROFILES, selected_profile, market_analysis, analysis_profile
+from model_profiles import (DISCORD_PERSONAS, PROFILES, RETIRED_PROFILES, SELECTABLE_PROFILES,
+                            STORED_REPLACEMENTS, selected_profile, market_analysis, analysis_profile)
 from image_profiles import IMAGE_PROFILES, RETIRED_IMAGE_PROFILES, selected_image_profile
 from generated_image import validate_image, MAX_WIRE_BYTES
 from image_tasks import valid_translation_diagnostics
@@ -102,7 +103,7 @@ def valid_query(payload):
             and set(payload) <= {'query', 'images', 'origin', 'image_task', 'profile', 'persona', 'policy'}
             and ('policy' not in payload or isinstance(payload['policy'], str) and payload['policy'] in RESEARCH_HEADERS)
             and ('persona' not in payload or payload['persona'] in DISCORD_PERSONAS)
-            and ('profile' not in payload or isinstance(payload['profile'], str) and payload['profile'] in PROFILES)
+            and ('profile' not in payload or payload['profile'] in SELECTABLE_PROFILES)
             and ('image_task' not in payload or payload['image_task'] in ('translate', 'inpaint', 'variation'))
             and payload.get('origin', 'other') in ('discord', 'other')
             and isinstance(payload['query'], str) and 1 <= len(payload['query']) <= MAX_QUERY
@@ -248,7 +249,7 @@ def launch_args(nonce):
     return [DOCKER, 'compose', '-f', COMPOSE, 'run', '--rm', '--no-deps', '--pull', 'never', '-T',
             '--name', CONTAINER, '--label', LABEL + '=' + nonce,
             '--env', 'HERMES_DISCORD_MEMORY_NAME=' + MEMORY_NAME,
-            '--entrypoint', '/opt/hermes/.venv/bin/python',
+            '--entrypoint', '/usr/local/bin/python',
             'hermes', '/opt/yaniko-bot/discord-turn.py', '--serve']
 
 
@@ -375,7 +376,7 @@ def decode_event(raw, sequence):
         elif kind == 'metrics':
             fields = {'type', 'init_ms', 'turn_ms', 'tool_calls_started', 'tool_calls_completed', 'tool_ms'}
             if (not fields <= set(event) <= fields | {'translation_diagnostics', 'web_outcomes', 'map_outcomes', 'research_policy',
-                                                               'recovered', 'evidence_count', 'duplicate_sources'}
+                                                     'recovered', 'evidence_count', 'duplicate_sources', 'tool_wall_ms'}
                     or 'recovered' in event and type(event['recovered']) is not bool
                     or any(type(event[k]) is not int or not 0 <= event[k] <= 4096
                            for k in ('evidence_count', 'duplicate_sources') if k in event)
@@ -399,6 +400,9 @@ def decode_event(raw, sequence):
                 value = event[key]
                 if type(value) is not int or not 0 <= value <= (256 if key.startswith('tool_calls_') else 600000 if key == 'tool_ms' else 270000 if key == 'turn_ms' else 150000):
                     raise ValueError()
+            wall = event.get('tool_wall_ms', 0)
+            if type(wall) is not int or not 0 <= wall <= event['turn_ms']:
+                raise ValueError()
         elif kind == 'research':
             if set(event) != {'type', 'text'} or not isinstance(event['text'], str) or not 1 <= len(event['text']) <= MAX_RESEARCH_TEXT:
                 raise ValueError()
@@ -671,7 +675,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_model(self):
         image = self.path == '/v1/image-model'
-        profiles = IMAGE_PROFILES if image else PROFILES
+        profiles = IMAGE_PROFILES if image else SELECTABLE_PROFILES
         try:
             if (self.headers.get('Transfer-Encoding') is not None
                     or len(self.headers.get_all('Content-Length', [])) != 1
@@ -737,6 +741,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_error(413)
                 return
             payload = json.loads(self.rfile.read(size))
+            if tts_style and isinstance(payload, dict):
+                summary = payload.pop('summary', False)
+                if type(summary) is not bool:
+                    raise ValueError()
             if not valid_query(payload):
                 raise ValueError()
             if (self.path == '/v1/chat' and 'image_task' in payload
@@ -767,7 +775,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.turn_tag = turn_tag(accounting['usage_turn'])
             if tts_style:
                 try:
-                    result = {'ok': True, 'text': voice_tts.infer_styles(payload['query'], **accounting)}
+                    result = {'ok': True, 'text': voice_tts.infer_styles(payload['query'], summary=summary, **accounting)}
                 except voice_tts.TtsError:
                     raise TurnError('tts_style_unavailable') from None
             elif self.path == '/v1/image-edit':
@@ -830,8 +838,9 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.accounting_context = None
         directory = os.environ.get('STATE_DIRECTORY')
         for image in (False, True):
-            profiles = IMAGE_PROFILES if image else PROFILES
-            stored_profiles = profiles.keys() | (RETIRED_IMAGE_PROFILES if image else RETIRED_PROFILES)
+            profiles = IMAGE_PROFILES if image else SELECTABLE_PROFILES
+            stored_profiles = (IMAGE_PROFILES.keys() | RETIRED_IMAGE_PROFILES if image
+                               else PROFILES.keys() | RETIRED_PROFILES)
             default = (selected_image_profile() if image else selected_profile())['name']
             prefix = 'image_' if image else ''
             filename = Path(directory) / ('image-model.json' if image else 'model.json') if directory else None
@@ -848,14 +857,18 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                         or not isinstance(value['profile'], str) or value['profile'] not in stored_profiles
                         or not isinstance(value['default'], str) or value['default'] not in stored_profiles):
                     raise ValueError('invalid model state')
-                if value['default'] == default and value['profile'] in profiles:
-                    selected = value['profile']
+                # Preserve the original state on disk for rollback and honor default changes.
+                saved = value['profile']
+                if not image:
+                    saved = STORED_REPLACEMENTS.get(saved, saved)
+                if value['default'] == default and saved in profiles:
+                    selected = saved
             setattr(self, prefix + 'default_profile', default)
             setattr(self, prefix + 'profile', selected)
             setattr(self, prefix + 'profile_path', filename)
 
     def select_model(self, profile, *, image=False):
-        profiles = IMAGE_PROFILES if image else PROFILES
+        profiles = IMAGE_PROFILES if image else SELECTABLE_PROFILES
         if not isinstance(profile, str) or profile not in profiles:
             raise ValueError('invalid model alias')
         prefix = 'image_' if image else ''

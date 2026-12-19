@@ -339,7 +339,8 @@ class Gateway:
     def health(self):
         pools = list(self.groups.values())
         contexts = list(self.contexts.values())
-        return {'ready': bool(self.routes) and all(x.ready for _, x in self.routes.values()),
+        return {'tts_ready': bool(self.routes) and all(getattr(x, 'tts', None) is not None for _, x in self.routes.values()),
+                'ready': bool(self.routes) and all(x.ready for _, x in self.routes.values()),
                 'inflight': any(x.inflight for x in pools),
                 'completed': self.evicted_completed + sum(x.completed for x in contexts),
                 'accepting': all(x.accepting for x in pools),
@@ -426,8 +427,6 @@ def main():
         tts = None
         try:
             tts = r.voice_tts.FishAudio.from_json(read_config(r.voice_tts.CREDENTIAL, 2048, managed=True))
-        except FileNotFoundError:
-            pass
         except (OSError, ValueError, r.voice_tts.TtsError):
             r.safe_log('tts_config_failed')
         gateway = Gateway(r.read_credentials(), r.read_credentials('discord2.key'), *read_routes(),

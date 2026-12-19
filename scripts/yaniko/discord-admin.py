@@ -7,7 +7,7 @@ import sys
 import time
 
 SOCKET = os.environ.get('HERMES_DISCORD_CONTROL_SOCK', '/run/yaniko-bot-discord/control.sock')
-BOOL_FIELDS = {'ready', 'inflight', 'accepting', 'peer_collecting'}
+BOOL_FIELDS = {'tts_ready', 'ready', 'inflight', 'accepting', 'peer_collecting'}
 COUNT_FIELDS = {'pending', 'fast_active', 'completed'}
 
 

@@ -273,9 +273,12 @@ class TopicRouterTests(unittest.IsolatedAsyncioTestCase):
                       '다음 설명만 봐줘\n> 지하철 실시간 도착', 'https://example.org/최신릴리스',
                       '```txt\n내일 서울 날씨\n```', '내 근황', '요즘 뭐 해?',
                       '야니코 요즘 뭐 해?', '너 근황 어때?', '시나몬 롤 일정', '롤 케이크 결과',
-                      '번역 막차 탔어', '버전 1에서 2까지 어떻게 바뀌었어?', '시폰 추천해줘', '폰트 추천해줘'):
+                      '번역 막차 탔어', '버전 1에서 2까지 어떻게 바뀌었어?', '시폰 추천해줘', '폰트 추천해줘',
+                      '인물 사생활 국적별 최신 스코어보드 만들어줘'):
             with self.subTest(query=query):
                 self.assertFalse(router.classify(query))
+        self.assertEqual([rule.id for rule in router.classify('어제 경기 스코어보드 알려줘')], ['sports_result'])
+        self.assertEqual([rule.id for rule in router.classify('토트넘 현재 스코어 어때?')], ['sports_result'])
         self.assertEqual([rule.id for rule in router.classify('잠실새내역 막차')], ['subway_last'])
         self.assertEqual([rule.id for rule in router.classify('강남역에서 판교역까지 어떻게 가?')], ['journey'])
         self.assertEqual([rule.id for rule in router.classify('가성비 스마트폰 추천')], ['product_recommendation'])

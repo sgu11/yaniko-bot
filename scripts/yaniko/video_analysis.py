@@ -9,9 +9,10 @@ from pathlib import Path
 from generated_video import UnixConnection, PROXY_SOCKET, validate_video, VideoError, _read
 from model_profiles import LITELLM_HOST, PROFILES
 
-MODEL = 'gemini-4-hydrogen'
-API_MODEL = PROFILES['hydrogen']['api_model']
-YOUTUBE_MODEL_VERSIONS = frozenset({MODEL})
+MODEL = 'gemini-4-helium'
+API_MODEL = PROFILES['helium']['api_model']
+# Native Gemini generateContent currently reports modelVersion as 'gemini-helium'.
+YOUTUBE_MODEL_VERSIONS = frozenset({MODEL, 'gemini-helium'})
 MP4_MODEL_VERSIONS = frozenset({API_MODEL})
 PATH = '/v1/video-analysis'
 MAX_BODY = 12 * 1024 * 1024

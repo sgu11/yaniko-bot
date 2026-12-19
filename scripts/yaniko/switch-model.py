@@ -3,7 +3,7 @@
 import argparse
 import json
 import re
-from model_profiles import PROFILES, model_config
+from model_profiles import PROFILES, SELECTABLE_PROFILES, model_config
 from profile_switch import ROOT, recover, switch
 
 
@@ -22,7 +22,7 @@ def render_config(text, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('profile', nargs='?', choices=PROFILES)
+    parser.add_argument('profile', nargs='?', choices=SELECTABLE_PROFILES)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--source-only', action='store_true', help='edit selection sources locally')
     modes.add_argument('--check', action='store_true', help='verify the proposed switch without writing')
@@ -35,8 +35,6 @@ def main():
         return
     if args.profile is None:
         parser.error('a profile is required')
-    if not args.source_only and args.profile not in ('muse', 'deepseek', 'mimo'):
-        parser.error('canonical defaults support muse, deepseek and mimo')
     changes = {'config/yaniko/model-profile.json': (json.dumps({'profile': args.profile}) + '\n').encode()}
     config = 'config/yaniko/config.yaml'
     changes[config] = render_config((ROOT / config).read_text(), args.profile).encode()

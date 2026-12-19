@@ -17,7 +17,7 @@ LISTEN_PORT = 18080
 MAX_CONNECTIONS = 16
 IDLE_TIMEOUT = 300
 CONNECTION_TIMEOUT = 900
-HERMES = "/opt/hermes/.venv/bin/hermes"
+HERMES = "/usr/local/bin/python"
 
 
 async def close_writer(writer):

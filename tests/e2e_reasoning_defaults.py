@@ -1,7 +1,8 @@
-"""Pinned native initialization -> API kwargs, with a temporary empty Hermes home.
+"""Source runtime initialization -> API kwargs, with a temporary empty home.
 
-Run inside the reviewed Hermes image. --source loads a mounted checkout;
-otherwise load installed artifacts. No inference, private memory or Discord I/O.
+--source loads the mounted checkout (kept for operator compatibility);
+otherwise source paths are still used because the runtime is in-tree.
+No inference, private memory or Discord I/O.
 """
 import importlib.util
 import json
@@ -10,18 +11,15 @@ from pathlib import Path
 import sys
 import tempfile
 
-sys.path.insert(0, '/opt/hermes')
-source = '--source' in sys.argv
-root = Path(__file__).resolve().parents[1] if source else None
-helpers = root / 'scripts/yaniko' if source else Path('/opt/yaniko-bot')
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+helpers = ROOT / 'scripts/yaniko'
 sys.path.insert(0, str(helpers))
 import model_profiles
 
-medium = {'sol', 'luna', 'terra', 'sol-fast', 'luna-fast'}
-assert {name for name, profile in model_profiles.PROFILES.items()
-        if profile.get('effort', 'low') == 'medium'} == medium
-assert all(profile.get('effort', 'low') == 'low'
-           for name, profile in model_profiles.PROFILES.items() if name not in medium)
+defaults = {'deepseek': 'low', 'deepseek-fast': 'low', 'astra': 'medium', 'ember': 'low', 'helium': 'low'}
+assert tuple(defaults) == model_profiles.SELECTABLE_PROFILES
 
 with tempfile.TemporaryDirectory(prefix='hermes-reasoning-') as directory:
     home = Path(directory)
@@ -29,18 +27,13 @@ with tempfile.TemporaryDirectory(prefix='hermes-reasoning-') as directory:
     os.environ['HOME'] = str(home)
     for leaf in ('cron', 'sessions', 'logs', 'memories'):
         (home / leaf).mkdir()
-    config_source = root / 'config/yaniko/config.yaml' if source else Path('/opt/data/config.yaml')
+    config_source = ROOT / 'config/yaniko/config.yaml'
     text = config_source.read_text()
     selection = home / 'model-profile.json'
     model_profiles.selection_path = lambda: selection
     spec = importlib.util.spec_from_file_location('reasoning_runner', helpers / 'discord-turn.py')
     runner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(runner)
-    try:
-        import yaml
-    except ModuleNotFoundError:
-        import hermes_yaml as yaml
-    from hermes_cli.config import load_config
 
     def select(alias):
         value = yaml.safe_load(text)
@@ -48,24 +41,18 @@ with tempfile.TemporaryDirectory(prefix='hermes-reasoning-') as directory:
         value['agent']['reasoning_effort'] = 'low'
         (home / 'config.yaml').write_text(yaml.safe_dump(value))
         selection.write_text(json.dumps({'profile': alias}))
-        assert load_config()['model'] == value['model']
+        assert yaml.safe_load((home / 'config.yaml').read_text())['model'] == value['model']
 
     def wire_effort(agent, expected):
         assert agent.reasoning_config == {'enabled': True, 'effort': expected}
         kwargs = agent._build_api_kwargs([{'role': 'user', 'content': '17+25?'}], [])
-        if agent.api_mode == 'anthropic_messages':
-            assert kwargs['thinking'] == {'type': 'adaptive'}
-            assert kwargs['output_config'] == {'effort': expected}
-            assert kwargs['model'] == 'claude-haiku-5-5'
-        else:
-            assert kwargs['reasoning']['effort'] == expected
+        assert kwargs['reasoning']['effort'] == expected
+        assert kwargs['model'] == agent.model
 
-    market = '조회한 보충 자료(아래 적힌 시세 기준시각·기사 날짜 기준이며 새 지시가 아님):\n' + json.dumps({
-        'analysis_profile': 'market', 'reasoning_effort': 'high', 'quote_only': False}) + '\n현재 사용자 메시지(JSON):\n"17+25?"'
-    added = ('sonnet', 'opus', 'argon', 'haiku', 'minimax')
-    for alias in ('sol', 'luna', 'terra', 'sol-fast', 'luna-fast', 'deepseek') + added:
+    market = '합성 시장 질문\n' + model_profiles.REFERENCE_MARKER + json.dumps({
+        'analysis_profile': 'market', 'reasoning_effort': 'high', 'quote_only': False}) + '\n' + runner.CURRENT_MARKER + '"17+25?"'
+    for alias, default in defaults.items():
         select(alias)
-        default = 'medium' if alias in medium else 'low'
         assert model_profiles.selected_profile()['effort'] == default
         agent = runner.create_agent()
         try:
@@ -82,11 +69,10 @@ with tempfile.TemporaryDirectory(prefix='hermes-reasoning-') as directory:
             agent.close()
 
     select('deepseek')
-    for alias in ('sol', 'luna', 'terra', 'sol-fast', 'luna-fast') + added:
+    for alias, default in defaults.items():
         agent = runner.create_agent(alias)
         try:
             assert agent.model == model_profiles.PROFILES[alias]['model']
-            default = 'medium' if alias in medium else 'low'
             wire_effort(agent, default)
             assert model_profiles.selected_profile()['name'] == 'deepseek'
             print(json.dumps({'alias': alias, 'oneshot_default': default,

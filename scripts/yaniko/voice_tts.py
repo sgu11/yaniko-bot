@@ -60,6 +60,7 @@ STYLE_GUIDANCE = f'''Fish Audio 음성 연기 범위
 순간 연기 (반응, 호흡, 쉼, 강세): {', '.join(f'{name} ({description})' for name, (_, description) in VOICE_CUES.items())}.
 연기가 바뀌는 문장이나 문단 앞을 골라라. 지속 연기는 다음 지속 지시까지 이어지고 순간 연기는 바로 뒤의 발화에 한 번 적용된다.
 같은 위치에 지속 연기와 순간 연기를 하나씩 함께 쓸 수 있다. 어울리는 연기가 없으면 생략한다.
+야니코는 친한 상대에겐 warm, 귀찮아도 도와줄 땐 짧은 sigh 뒤에 담담하게, 본인 실수에는 short_pause 뒤 솔직하게 정정한다. 웃음과 한숨은 드물게 쓰고 기본 목소리도 살린다.
 야니코가 가벼운 오해를 정정할 때는 smug나 triumphant, 근거를 설명할 때는 confident,
 수치의 한계나 주의점을 말할 때는 calm이 어울린다. 진지하거나 민감한 답변은 calm 또는 기본 어조로 하고 웃음과 과장을 피한다.
 연기 강도와 쉼은 보이스에 맞춰 근사한다. 초·데시벨·음정 수치, 다른 화자나 환경음을 지시하지 않는다.
@@ -74,31 +75,94 @@ JSON 객체만 답한다. script에는 요약문을, directions에는 요약문 
 연기 위치는 최대 {STYLE_LOCATIONS}곳이며 필요 없으면 directions는 빈 객체다.
 형식 예: {{"script":"핵심은 일정이 아직 확정되지 않았다는 점이다냐.","directions":{{"0":["calm"]}}}}.
 {STYLE_GUIDANCE}'''
-HELP = ('내 답변에 `tts` 또는 `tts [whisper]`로 답장해달라냐. '
-        '직접 쓴 대본은 `tts [happy] 안녕!`처럼 최대 1,200자까지 읽어줄 수 있다냐.')
+HELP = ('내 답변에 `tts`, `tts full`, `tts summary` 또는 `tts [whisper]`로 답장해달라냐. '
+        '대본은 나를 멘션하고 `tts [happy] 안녕!`처럼 최대 1,200자까지 보내달라냐.')
+AUTO_LIMIT = 600
+MANUAL = {tag for tag, _ in (*VOICE_STYLES.values(), *VOICE_CUES.values())}
+MANUAL.update(f'[{name}]' for name in (*VOICE_STYLES, *VOICE_CUES, 'happy'))
 
 
 class TtsError(Exception):
-    """Contains no provider response or request data."""
+    """Contains only a local failure category."""
+    def __init__(self, reason='invalid'):
+        self.reason = reason
+        super().__init__(reason)
 
 
 def voice_command(text, bot_id):
     if not isinstance(text, str):
         return None
     text = re.sub(r'^\s*<@!?' + str(bot_id) + r'>\s*', '', text).strip()
-    return text if re.match(r'tts(?:\s|$)', text, re.IGNORECASE) else None
+    if re.fullmatch(r'(?:음성으로|목소리로)\s*읽어\s*줘[.!?]?', text):
+        return 'tts'
+    if re.match(r'tts\s*(?:기능|사용법|명령어|설정|가 뭐|란|뭐야|어떻게)', text, re.I):
+        return None
+    return text if re.match(r'tts(?:\s|$)', text, re.I) else None
 
 
 def parse_request(command):
     payload = command[3:].strip()
     if len(payload) > MAX_TEXT:
         raise ValueError()
-    if TAG.sub('', payload).strip():
-        return payload, ''
+    mode = 'auto'
+    match = re.match(r'(full|summary)(?:\s+|$)', payload, re.I)
+    if match:
+        mode = match[1].lower()
+        payload = payload[match.end():]
     tags = TAG.findall(payload)
-    if len(tags) > 4:
+    rest = TAG.sub('', payload).strip()
+    if len(tags) > 4 or any(t not in MANUAL for t in tags) or re.search(r'[\[\]]', rest):
         raise ValueError()
-    return '', ' '.join(tags)
+    if rest:
+        if mode != 'auto' or not any(c.isalnum() for c in rest):
+            raise ValueError()
+        return payload, '', mode
+    return '', ' '.join(tags), mode
+
+
+def korean_number(value):
+    digits = '영일이삼사오육칠팔구'
+    if value == '0' or value.startswith('0') or len(value) > 12:
+        return ''.join(digits[int(c)] for c in value)
+    words = []
+    reverse = value[::-1]
+    for i, char in enumerate(reverse):
+        if i % 4 == 0 and int(reverse[i:i + 4]):
+            words.append(('', '만', '억')[i // 4])
+        if char != '0':
+            words.append(('' if char == '1' and i % 4 else digits[int(char)]) + ('', '십', '백', '천')[i % 4])
+    return ''.join(reversed(words))
+
+
+def pronounce(text):
+    text = re.sub(r'(?<![0-9])([12][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(?![0-9])',
+                  lambda m: ''.join(korean_number(str(int(v))) + unit for v, unit in zip(m.groups(), '년월일')), text)
+    text = re.sub(r'(?i)\bRTX\s*([0-9]{4})(?![0-9])',
+                  lambda m: '알티엑스 ' + ''.join('공일이삼사오육칠팔구'[int(c)] for c in m[1]), text)
+    text = re.sub(r'(?<![a-zA-Z])API(?![a-zA-Z])', '에이피아이', text)
+    text = re.sub(r'₩([0-9][0-9,]*[0-9]|[0-9])', r'\1원', text)
+
+    def unit(m):
+        base, fraction, suffix = m.groups()
+        words = korean_number(base.replace(',', ''))
+        if fraction:
+            words += ' 점 ' + ''.join('영일이삼사오육칠팔구'[int(c)] for c in fraction)
+        return words + ' ' + {'%': '퍼센트', 'kg': '킬로그램', 'km': '킬로미터', 'mg': '밀리그램'}.get(suffix, suffix)
+
+    return re.sub(r'(?<![0-9a-zA-Z.,])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.([0-9]+))? *(%|원|kg|km|mg)', unit, text)
+
+
+def chunks(text, limit):
+    while len(text) > limit:
+        end = max((m.end() for m in SPEECH_BOUNDARY.finditer(text, 0, limit)), default=0)
+        if not end:
+            end = text.rfind(' ', 0, limit)
+        if end <= 0:
+            end = limit
+        yield text[:end].rstrip()
+        text = text[end:].lstrip()
+    if text:
+        yield text
 
 
 def spoken_reply(text):
@@ -106,6 +170,14 @@ def spoken_reply(text):
     text = re.sub(r'!?\[([^\]\n]+)\]\(<?https?://[^\s>]+?>?\)', r'\1', text)
     text = re.sub(r'<?https?://[^\s>]+>?|<[@#][!&]?\d+>', '', text)
     text = re.sub(r'(?m)^[ \t]*(?:#{1,6}|>|[-*]) +', '', text)
+    lines = []
+    for row in text.splitlines():
+        if '|' in row and re.fullmatch(r'[|: -]+', row):
+            continue
+        if row.strip().startswith('|') and row.strip().endswith('|'):
+            row = ', '.join(cell.strip() for cell in row.strip()[1:-1].split('|')) + '.'
+        lines.append(row)
+    text = '\n'.join(lines)
     text = text.translate(str.maketrans('', '', '`*_~[]'))
     text = '\n\n'.join(p for block in re.split(r'\n[ \t]*\n+', text) if (p := ' '.join(block.split())))
     if not any(char.isalnum() for char in text):
@@ -121,9 +193,9 @@ def reply_excerpt(text):
     return text[:end if end > 0 else SUMMARY_CHARS - 1].rstrip() + '…'
 
 
-def render_plan(text, encoded, tags=''):
+def render_plan(text, encoded, tags='', *, summarize=False):
     plan = json.loads(encoded)
-    if len(text) <= SUMMARY_CHARS:
+    if not summarize:
         return apply_styles(text, plan)
 
     if not isinstance(plan, dict) or 'script' not in plan or set(plan) - {'script', 'directions'}:
@@ -184,30 +256,31 @@ def direction_tags(names):
 
 
 def style_request(value):
-    if not isinstance(value, dict) or set(value) != {'text', 'turn_id'}:
+    if not isinstance(value, dict) or set(value) != {'text', 'turn_id', 'summary'}:
         raise TtsError()
     text, turn_id = value['text'], value['turn_id']
     if (not isinstance(text, str) or not 0 < len(text) <= MAX_SOURCE_TEXT or not text.strip()
             or INVALID_TEXT.search(text)
             or turn_id is not None and (not isinstance(turn_id, str) or not re.fullmatch(r'[0-9a-f]{32}', turn_id))):
         raise TtsError()
-    return text, turn_id
+    if type(value['summary']) is not bool:
+        raise TtsError()
+    return text, turn_id, value['summary']
 
 
-def style_messages(text):
-    long_reply = len(text) > SUMMARY_CHARS
+def style_messages(text, long_reply):
     source = text if long_reply else SPEECH_BOUNDARY.split(text)[::2]
     return [{'role': 'system', 'content': SUMMARY_PROMPT if long_reply else STYLE_PROMPT},
             {'role': 'user', 'content': json.dumps(source, ensure_ascii=False)}]
 
 
-def infer_styles(text, *, usage_turn=None):
+def infer_styles(text, *, summary, usage_turn=None):
     """Request the speech plan on the worker's existing capability socket."""
     from generated_video import UnixConnection, VideoError, _read, PROXY_SOCKET
 
     conn = UnixConnection(PROXY_SOCKET, timeout=12)
     try:
-        body = json.dumps({'text': text, 'turn_id': usage_turn}).encode()
+        body = json.dumps({'text': text, 'turn_id': usage_turn, 'summary': summary}).encode()
         conn.request('POST', STYLE_PATH, body, {'Content-Type': 'application/json'})
         response = conn.getresponse()
         if response.status != 200:
@@ -222,11 +295,17 @@ def infer_styles(text, *, usage_turn=None):
         conn.close()
 
 
+class SpeechQueue:
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.pending = set()
+
+
 class FishAudio:
     def __init__(self, key, voice):
         self._key = key
         self._voice = voice
-        self._slot = asyncio.Lock()
+        self.queue = SpeechQueue()
 
     @classmethod
     def from_json(cls, content):
@@ -240,9 +319,18 @@ class FishAudio:
         return cls(key, voice)
 
     async def synthesize(self, text):
+        try:
+            return await self._request(text)
+        except TtsError as exc:
+            if exc.reason != 'temporary':
+                raise
+        await asyncio.sleep(1)
+        return await self._request(text)
+
+    async def _request(self, text):
         import aiohttp
 
-        if not 0 < len(text) <= MAX_TEXT or self._slot.locked():
+        if not 0 < len(text) <= MAX_TEXT:
             raise TtsError()
         body = {
             'text': text, 'reference_id': self._voice, 'format': 'pcm', 'sample_rate': SAMPLE_RATE,
@@ -253,19 +341,27 @@ class FishAudio:
         headers = {'Authorization': 'Bearer ' + self._key, 'model': MODEL}
         pcm = bytearray()
         try:
-            async with self._slot, aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=180)) as session:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=180)) as session:
                 async with session.post(ENDPOINT, json=body, headers=headers, allow_redirects=False) as response:
-                    if response.status != 200 or response.content_type not in {
+                    if response.status != 200:
+                        if response.status in (502, 503, 504):
+                            raise TtsError('temporary')
+                        raise TtsError('rate' if response.status == 429 else 'http_' + str(response.status // 100) + 'xx')
+                    if response.content_type not in {
                             'application/octet-stream', 'audio/pcm', 'audio/x-pcm'}:
-                        raise TtsError()
+                        raise TtsError('audio_format')
                     async for chunk in response.content.iter_chunked(65536):
                         if len(pcm) + len(chunk) > MAX_PCM:
-                            raise TtsError()
+                            raise TtsError('audio_size')
                         pcm.extend(chunk)
-        except (aiohttp.ClientError, TimeoutError):
-            raise TtsError() from None
-        if not pcm or len(pcm) % 2:
-            raise TtsError()
+        except TimeoutError:
+            raise TtsError('timeout') from None
+        except aiohttp.ClientConnectorError:
+            raise TtsError('temporary') from None
+        except aiohttp.ClientError:
+            raise TtsError('network') from None
+        if len(pcm) < SAMPLE_RATE // 10 or len(pcm) % 2 or not any(pcm):
+            raise TtsError('audio')
         with io.BytesIO() as buffer:
             with wave.open(buffer, 'wb') as audio:
                 audio.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', 'not compressed'))

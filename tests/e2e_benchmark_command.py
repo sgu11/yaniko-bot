@@ -22,7 +22,7 @@ UNAVAILABLE_MODELS = {
     'gpt-5.6-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.1-sol-fast',
     'grok-4.6', 'minimax-m3.1-flash',
 }
-BOT_MODELS = {'deepseek-flash', 'gpt-6.3-astra', 'muse-ember-1.1-free'}
+BOT_MODELS = {'deepseek-flash', 'deepseek-v4.1-flash-fast', 'gemini-4-helium', 'gpt-6.3-astra', 'muse-ember-1.1'}
 
 async def main():
     broker = AsyncMock(side_effect=AssertionError('benchmark must not call a model'))
@@ -58,6 +58,7 @@ async def main():
             if option == 'bot':
                 assert len(models[1:]) == len(BOT_MODELS) and set(models[1:]) == BOT_MODELS
                 assert benchmark.BOT_TITLE in text and '48' in text
+                assert 'DeepSeek Fast·Ember·Helium 2026-12-19' in text and 'DeepSeek 2026-12-14' in text and 'Astra 2026-12-13' in text
                 assert all(row['attempted'] == 48 for row in benchmark_data.DATA['bot'])
             else:
                 assert len(models[1:]) == len(set(models[1:])) == 18
@@ -108,6 +109,7 @@ async def main():
     model = AsyncMock(return_value='deepseek')
     usage = {'ok': True, 'totals': {
         'gpt-image-2.6-flare': {'requests': 4},
+        'muse-ember-1.1': {'requests': 15, 'input': 2000000, 'cached': 1000000, 'output': 1000000},
         'deepseek-flash': {'requests': 2, 'input': 14000, 'cached': 2000, 'output': 4200},
     }}
     app = relay.Relay(relay.Settings('synthetic', USER, CHANNEL, GUILD), broker=broker,
@@ -150,7 +152,7 @@ async def main():
     assert [name for name, _ in uploads] == ['bench.png'] * 6 + ['status.png'] * 2 + ['usage.png'] * 2
     assert uploads[1][1] == uploads[2][1] and uploads[6][1] == uploads[7][1] and uploads[8][1] == uploads[9][1]
     assert operator_cards._render_cached.cache_info().hits == 3
-    model.return_value = 'luna'
+    model.return_value = 'ember'
     usage['totals']['deepseek-flash']['output'] = 5200
     for number, query in enumerate(['/status', '/usage'], start=10):
         app.request_times.clear()
@@ -164,11 +166,11 @@ async def main():
     app.request_times.clear()
     with patch.object(relay, 'render_card', side_effect=OSError('fixture font unavailable')):
         await command('/status', 13)
-    assert uploads[-1][0] == 'text' and 'openai/gpt-6-luna' in uploads[-1][1]
+    assert uploads[-1][0] == 'text' and 'opencode-go/muse-ember-1.1`' in uploads[-1][1]
     await command('영상을 만들어줘', 14)
     assert uploads[-1][0] == 'text' and '영상 생성이 비활성화' in uploads[-1][1]
     assert capabilities.status_models() == ('deepseek/deepseek-flash', 'openai/gpt-image-2.6-flare',
-                                            'google/gemini-4-hydrogen', 'google/gemini-4-hydrogen')
+                                            'google/gemini-4-helium', 'google/gemini-4-helium')
     assert not broker.await_count
     print('PASS: command PNGs, message references, cache hits and invalidation, permission and render fallback')
 

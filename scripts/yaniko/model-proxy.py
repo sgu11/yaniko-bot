@@ -189,7 +189,7 @@ def finish_token_usage(server, tracker, call_id, origin, turn_id, status, *, mod
     evidence = 'reported' if usage is not None else 'unknown'
     if usage is not None:
         history.append(usage)
-    elif status == 200 and history:
+    elif status == 200 and not tracker.failed and history:
         usage = {k: int(statistics.median(row[k] for row in history)) for k in ('input', 'cached', 'output')}
         usage['cached'] = min(usage['input'], usage['cached'])
         evidence = 'estimated'
@@ -822,6 +822,7 @@ def prepare_messages_payload(payload, *, expected_model):
 
 
 TEXT_FALLBACK = {**PROFILES['luna'], 'name': 'luna-fallback'}
+GPT_FALLBACK = {**PROFILES['ember'], 'name': 'ember'}
 CHAT_FALLBACK = {**PROFILES['deepseek'], 'name': 'deepseek-fallback', 'path': '/v1/chat/completions'}
 GPT_VOICE_REMINDER = (
     "야니코 말투 확인: 한국어로 직접 설명하는 문장은 문단의 마지막뿐 아니라 각 문장 끝까지 냐 말투를 유지한다. "
@@ -905,8 +906,8 @@ def research_call(server, turn_id, payload, *, planner=False):
     """Meter both bounded helper calls independently of final answer generation."""
     if not server.reserve_call():
         return None
-    timeout = web_broker.PLANNER_TIMEOUT if planner else web_broker.JEV_TIMEOUT
-    path = '/v1/chat/completions' if planner else '/v1/systemone'
+    timeout = web_broker.PLANNER_TIMEOUT if planner else web_broker.DECISION_TIMEOUT
+    path = '/v1/responses' if planner else '/v1/systemone'
     deadline = time.monotonic() + timeout
     conn = http.client.HTTPSConnection(LITELLM_HOST, timeout=timeout)
     result = None
@@ -916,8 +917,8 @@ def research_call(server, turn_id, payload, *, planner=False):
         response = conn.getresponse()
         if response.status == 200:
             data = json.loads(buffer_response(conn, response, 32768, deadline).raw)
-            if isinstance(data, dict) and (data.get('model') == payload['model']
-                                          or not planner and data.get('model') == 'jev-1.14'):
+            if ((planner and isinstance(data, dict) and data.get('model') == payload['model'])
+                    or (not planner and web_broker.matches_decision_model(data, payload['model']))):
                 result = data
     except (OSError, ValueError, http.client.HTTPException):
         pass
@@ -1019,7 +1020,8 @@ def research_search(server, turn_id, request, primary):
                 if not domains or web_broker.matches_site(r, domains)]
 
     initial = {row['url'] for row in rows if row.get('source_excerpt')}
-    ranked, review = web_broker.review_sources(query, rows, decide, supplement, limit)
+    ranked, review = web_broker.review_sources(query, rows, decide, supplement, limit,
+                                               cross_check=request.get('cross_check', False))
     if request.get('prefetch'):
         review['added_excerpt'] = any(row.get('source_excerpt') and row['url'] not in initial for row in ranked)
     if not ranked:
@@ -1137,6 +1139,9 @@ def response_problem(response, *, image=False, model=None, image_text=False, cha
             error = result.get('error') or value.get('error')
             if error:
                 code = error.get('code') or error.get('type') if isinstance(error, dict) else ''
+                # A provider quota failure can arrive as HTTP 200 with a failed terminal event.
+                if not (image or image_text) and result.get('status') == 'failed' and code == 'insufficient_quota':
+                    return True
                 return code in RETRY_CODES
             if result.get('status') in ('failed', 'incomplete') or value.get('type') in ('error', 'response.failed', 'response.incomplete'):
                 return True
@@ -1325,9 +1330,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             upstream_status = None
             primary = route
             fallback_deadline = time.monotonic() + TIMEOUT
-            use_muse_fallback = primary['name'] in ('luna', 'astra', 'sol', 'astra-fast', 'luna-fast', 'sol-fast', 'sol-ultrafast')
-            fallback = ({**PROFILES['muse'], 'name': 'muse'}
-                        if use_muse_fallback else TEXT_FALLBACK)
+            fallback = GPT_FALLBACK if primary['model'].startswith('gpt-') else TEXT_FALLBACK
             if chat:
                 fallback = CHAT_FALLBACK
             for attempt, route in enumerate((primary,) if messages or image_text else (primary, fallback)):
@@ -1347,7 +1350,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     # Hermes custom clients do not emit OpenCode Go metadata.
                     incoming = ({'User-Agent': 'Hermes/2026.9.11',
                                  'x-opencode-session': 'hermes-fallback-' + uuid.uuid4().hex}
-                                if use_muse_fallback else self.headers)
+                                if route['provider'] == 'opencode-go' else self.headers)
                     headers = upstream_headers(incoming, credential, route)
                 payload['model'] = route.get('api_model', route['model'])
                 payload.pop('session_id', None)
@@ -1361,6 +1364,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     payload['reasoning'] = {'effort': route['effort']}
                 if route.get('omit_reasoning'):
                     payload.pop('reasoning', None)
+                if payload['model'].startswith('google/'):
+                    payload.pop('prompt_cache_key', None)
                 receipt = (uuid.uuid4().hex, origin, turn_id)
                 tracker = UsageStream()
                 upstream_status = None
@@ -1993,7 +1998,7 @@ class UsageHandler(http.server.BaseHTTPRequestHandler):
             size = int(self.headers['Content-Length'])
             if not 0 < size <= voice_tts.STYLE_MAX_BODY:
                 raise ValueError()
-            text, turn_id = voice_tts.style_request(json.loads(self.rfile.read(size)))
+            text, turn_id, summary = voice_tts.style_request(json.loads(self.rfile.read(size)))
         except (OSError, ValueError, voice_tts.TtsError):
             self.send_error(400)
             return
@@ -2008,30 +2013,37 @@ class UsageHandler(http.server.BaseHTTPRequestHandler):
                 return
             route = {**PROFILES['deepseek'], 'name': 'deepseek'}
             origin, turn_id = backend.usage_context(turn_id)
-            payload = {'model': route['api_model'], 'messages': voice_tts.style_messages(text),
-                       'max_tokens': 512 if len(text) > voice_tts.SUMMARY_CHARS else 256,
-                       'thinking': {'type': 'disabled'}, 'stream': False}
+            messages = voice_tts.style_messages(text, summary)
+            payload = {'model': route['api_model'], 'instructions': messages[0]['content'],
+                       'input': messages[1]['content'], 'max_output_tokens': 768 if summary else 384,
+                       'reasoning': {'effort': 'none'}, 'text': {'format': {'type': 'json_object'}},
+                       'stream': False, 'store': False}
             tracker, status = UsageStream(), None
             deadline = time.monotonic() + 10
             conn = http.client.HTTPSConnection(route['host'], timeout=10, context=ssl.create_default_context())
             try:
                 headers = upstream_headers({}, backend.litellm_credential, route)
-                conn.request('POST', '/v1/chat/completions', json.dumps(payload).encode(), headers)
+                conn.request('POST', route['path'], json.dumps(payload).encode(), headers)
                 response = conn.getresponse()
                 status = response.status
                 buffered = buffer_response(conn, response, 65536, deadline)
                 raw = buffered.raw
                 tracker.feed(raw)
                 tracker.finish()
-                if status != 200 or chat_response_problem(buffered, route['api_model']):
+                if status != 200 or response_problem(buffered, model=route['api_model']):
                     raise voice_tts.TtsError()
                 result = json.loads(raw)
-                choice = result['choices'][0]
-                encoded = choice['message']['content']
-                if (choice['finish_reason'] != 'stop' or not isinstance(encoded, str)
-                        or len(encoded.encode('utf-8')) > voice_tts.MAX_PLAN_BYTES):
+                output = result.get('output')
+                if (result.get('status') != 'completed' or not isinstance(output, list)
+                        or any(isinstance(item, dict) and item.get('type') == 'reasoning' for item in output)):
                     raise voice_tts.TtsError()
-                voice_tts.render_plan(text, encoded)
+                encoded = ''.join(part['text'] for item in output
+                                  if isinstance(item, dict) and item.get('type') == 'message'
+                                  for part in item.get('content', ())
+                                  if isinstance(part, dict) and part.get('type') == 'output_text').strip()
+                if not encoded or len(encoded.encode('utf-8')) > voice_tts.MAX_PLAN_BYTES:
+                    raise voice_tts.TtsError()
+                voice_tts.render_plan(text, encoded, summarize=summary)
             except (OSError, ValueError, KeyError, TypeError, IndexError, http.client.HTTPException, voice_tts.TtsError):
                 encoded = None
             finally:

@@ -25,7 +25,10 @@ INLINE_TABLE_FENCE = re.compile(r'^```pillow-table[ \t]*\r?\n(.*?)^```[ \t]*(?:\
                                 re.M | re.S)
 ALIGNED_TABLE = re.compile(r'(?m)^((?: {2,}[^ \t\n][^\n]*(?:\n|$)){3,})')
 PIPE_TABLE = re.compile(r'(?m)^((?:[ \t]*\|[^\n]+\|[ \t\r]*(?:\n|$)){3,})')
-STRUCTURED_COMPARISON = re.compile(r'비교|장단점|차이|\b(?:compare|versus|vs\.?|pros and cons)\b', re.I)
+STRUCTURED_COMPARISON = re.compile(
+    r'비교|장단점|차이|\b(?:compare|versus|vs\.?|pros and cons)\b'
+    r'|각\s*(?:서비스|모델|플랜|요금제|제품|도구|항목|업체)(?:의|별)?'
+    r'|(?:서비스|모델|플랜|요금제|제품|옵션)별\s*(?:정리|요약|차이|비교|가격|특징)', re.I)
 INLINE_VISUAL_CLOSE = re.compile(r'^```[ \t]*\r?$', re.M)
 INLINE_VISUAL_OPTOUT = re.compile(r'mermaid|원문만|코드만|(?:그림|도식|차트|표)\s*(?:는\s*)?(?:없이|말고)'
                                  r'|\b(?:text|code)\s+only\b', re.I)

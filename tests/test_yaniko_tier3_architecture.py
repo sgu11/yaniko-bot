@@ -41,11 +41,12 @@ class Tier3ArchitectureTests(unittest.IsolatedAsyncioTestCase):
         for request in ('현재 봇 파이프라인 설명해봐', '봇 아키텍처', '지금 너의 파이프라인 구조를 설명해줘', '야니코의 현재 구조를 플로우차트로 보여줘',
                         '넌 질문을 어떻게 처리해?', 'your current pipeline'):
             policy = turn.turn_policy(agent, relay.Conversation().query(request, SENDER), None)
-            self.assertIn('Jev는 읽은 자료', policy)
+            self.assertIn('일반 조회는 Jev', policy)
+            self.assertIn('복합 조회는 Gemini Decision 2', policy)
             self.assertIn('DeepSeek Flash', policy)
             self.assertIn('선입선출', policy)
-            self.assertIn('Muse로 한 번', policy)
-            self.assertIn('Jev가 관련성과 충분성을', policy)
+            self.assertIn('유료 Muse Ember 1.1로', policy)
+            self.assertIn('관련성·충분성을 구별', policy)
             self.assertIn('450~650자', policy)
             self.assertIn('흐름도를 자동 첨부', policy)
             self.assertNotIn('시각화 가이드', policy)
@@ -63,14 +64,15 @@ class Tier3ArchitectureTests(unittest.IsolatedAsyncioTestCase):
         request = '그럼 폴백은 언제 일어나?'
         query = conversation.query(request, SENDER)
         policy = turn.turn_policy(NS(), query, None)
-        self.assertIn('Muse로 한 번', policy)
+        self.assertIn('유료 Muse Ember 1.1로', policy)
         self.assertNotIn('흐름도를 자동 첨부', policy)
         state = NS(agent=NS(model=turn.DEEPSEEK_MODEL), current_request=request)
         self.assertEqual(turn.prefetch_turn(state, NS(), turn.current_frame(query)[0], sender=SENDER), ('', False))
         other = dict(SENDER, discord_user_id=str(USER + 1))
         for text, sender in ((request, other), ('그럼 내일 날씨는?', SENDER), ('다른 봇 파이프라인 설계해줘', SENDER)):
-            self.assertNotIn('Muse로 한 번', turn.turn_policy(NS(), conversation.query(text, sender), None))
+            self.assertNotIn('유료 Muse Ember 1.1로', turn.turn_policy(NS(), conversation.query(text, sender), None))
         self.assertIn('bot_architecture', prompt_modules.select_modules('Jev는 어떤 역할이야?'))
+        self.assertIn('bot_architecture', prompt_modules.select_modules('Gemini Decision 2는 어떤 역할이야?'))
 
     def test_map_alternative_keeps_geometry_turn_local_and_recovers_invalid_arguments(self):
         charts = turn.chart_tools
@@ -426,7 +428,8 @@ class Tier3ArchitectureTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('기상청 최신 원본', policy)
         self.assertIn('현재 메시지의 발신자', policy)
         self.assertIn('현재 요청의 최종 답변 범위', policy)
-        self.assertIn('500자 전후', policy)
+        self.assertIn('단순 확인·계산은 답과 근거만 2~3문장', policy)
+        self.assertIn('복잡한 조사도 보통 500자 안에서', policy)
         self.assertIn('최대 세 문단', policy)
         self.assertIn('첨부한 표·차트·도식은 본문 분량과 별도로 센다', policy)
         self.assertIn('설치 또는 설정 경로', policy)

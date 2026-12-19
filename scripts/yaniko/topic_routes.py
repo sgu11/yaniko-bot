@@ -224,7 +224,7 @@ ROUTES = (
           '배급사 · kobis.or.kr · 해당 국가 공식 상영처', '국가별 개봉일·시사회·스트리밍 공개를 구분한다.'),
     route('streaming_schedule', r'방영일|공개\s*회차|(?:몇|\d{1,3})\s*화\s*(?:언제|공개)|OTT\s*공개|\bepisode\s+(?:airs?|release)\b',
           '방송사 · 해당 지역 스트리밍 공식 편성/작품 페이지', '국가·시즌·회차·공개 시각과 편성 변경을 확인한다.'),
-    route('sports_result', r'경기\s*결과|스코어|누가\s*이겼|\b(?:final\s+score|match\s+result)\b',
+    route('sports_result', r'경기\s*결과|(?:경기|최종)\s*스코어|스코어(?!\s*보드)|누가\s*이겼|\b(?:final\s+score|match\s+result)\b',
           '리그 공식 경기센터 · 주최측', '팀·대회·경기 날짜·정규/연장과 경기 종료 여부를 확인한다.'),
     route('sports_schedule', r'경기\s*일정|킥오프|경기\s*언제|\b(?:fixture\s+list|match\s+schedule)\b',
           '리그 공식 경기센터 · 구단 일정', '현지 시각·KST·연기 여부·장소를 확인한다.'),

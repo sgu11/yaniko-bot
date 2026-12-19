@@ -158,7 +158,7 @@ class TranslationTests(unittest.TestCase):
         for model, output, reason in (
                 ('wrong', [], 'vision_model_mismatch'),
                 ('gpt-6-luna', [], 'vision_model_mismatch'),
-                ('google/gemini-4-hydrogen', [{'type':'function_call'}], 'unexpected_vision_output')):
+                ('google/gemini-4-helium', [{'type':'function_call'}], 'unexpected_vision_output')):
             response.read.return_value=json.dumps({'status':'completed','model':model,'output':output}).encode()
             with patch.object(tasks.http.client,'HTTPConnection') as factory:
                 factory.return_value.getresponse.return_value=response
@@ -169,7 +169,7 @@ class TranslationTests(unittest.TestCase):
         self.assertTrue(tasks.model_matches('gpt-6-luna', luna))
         self.assertTrue(tasks.model_matches('openai/gpt-6-luna', luna))
         self.assertFalse(tasks.model_matches('gpt-6-luna-2026', luna))
-        self.assertFalse(tasks.model_matches('google/gemini-4-hydrogen', luna))
+        self.assertFalse(tasks.model_matches('google/gemini-4-helium', luna))
         infer = Mock(side_effect=tasks.TranslationError('vision_model_mismatch'))
         generate = Mock()
         with self.assertRaisesRegex(tasks.TranslationError, 'vision_model_mismatch') as context:

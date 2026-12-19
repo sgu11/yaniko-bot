@@ -135,9 +135,9 @@ async def live_japan_travel(out_dir, case, profile):
     relay = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = relay
     spec.loader.exec_module(relay)
-    from model_profiles import PROFILES
+    from model_profiles import SELECTABLE_PROFILES
 
-    if profile is not None and profile not in PROFILES:
+    if profile is not None and profile not in SELECTABLE_PROFILES:
         raise SystemExit(f'unknown model profile: {profile}')
 
     state = json.loads(subprocess.check_output(

@@ -27,10 +27,15 @@ class WorkerModelTests(unittest.TestCase):
             def idle():
                 self.assertTrue(server.wait_idle(2))
             try:
-                for bad in ({'profile':'grok-4.7'},{'profile':[]},{'profile':'mimo','url':'x'}):
+                for alias in (set(PROFILES) - {'deepseek', 'deepseek-fast', 'astra', 'ember', 'helium'}) | {'muse', 'astra fast', 'deepseek fast'}:
+                    self.assertEqual(request('POST','/v1/model',{'profile':alias})[0],400)
+                    self.assertEqual(request('POST','/v1/chat',{'query':'test','profile':alias})[0],400)
+                    self.assertEqual(request('POST','/v1/chat',{'origin':'discord','query':'test','profile':alias})[0],400)
+                server.run_turn.assert_not_called()
+                for bad in ({'profile':'grok-4.7'},{'profile':[]},{'profile':'astra','url':'x'}):
                     self.assertEqual(request('POST','/v1/model',bad)[0],400)
                 server.slot.acquire()
-                try:self.assertEqual(request('POST','/v1/model',{'profile':'mimo'})[0],429)
+                try:self.assertEqual(request('POST','/v1/model',{'profile':'astra'})[0],429)
                 finally:server.slot.release()
                 self.assertEqual(request('POST','/v1/model',{'profile':'ember'}),(200,{'ok':True,'profile':'ember'}));idle()
                 self.assertEqual(request('POST','/v1/chat',{'query':'one','profile':'deepseek'})[0],200);idle()
@@ -46,6 +51,10 @@ class WorkerModelTests(unittest.TestCase):
 
 class ProxyRouteTests(unittest.TestCase):
     def test_mimo_chat_guards_sse_and_deepseek_fallback(self):
+        chat_route = {'provider': 'opencode-go', 'model': 'mimo-v2.6-flash',
+                      'api_model': 'opencode-go/mimo-v2.6-flash',
+                      'host': proxy.LITELLM_HOST, 'path': '/v1/chat/completions',
+                      'credential': proxy.LITELLM_CREDENTIAL, 'api_mode': 'chat_completions'}
         base={'model':'mimo-v2.6-flash','messages':[{'role':'user','content':'synthetic'}],'stream':True}
         prepared=proxy.prepare_chat_payload(dict(base,max_tokens=99999),expected_model=base['model'])
         self.assertEqual(prepared['max_tokens'],16384)
@@ -60,7 +69,7 @@ class ProxyRouteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             proxy.prepare_chat_payload(dict(base,messages=[{'role':'user','content':[image]*(proxy.MAX_IMAGES + 1)}]),expected_model=base['model'])
         with self.assertRaises(ValueError):
-            proxy.upstream_headers({}, 'synthetic', PROFILES['mimo'])
+            proxy.upstream_headers({}, 'synthetic', chat_route)
         event={'model':'mimo-v2.6-flash','choices':[{'finish_reason':'stop','delta':{'content':'한글\u2028끝'}}],
                'usage':{'prompt_tokens':10,'completion_tokens':2,'prompt_tokens_details':{'cached_tokens':3}}}
         raw=('data: '+json.dumps(event,ensure_ascii=False)+'\n\ndata: [DONE]\n\n').encode()
@@ -70,7 +79,7 @@ class ProxyRouteTests(unittest.TestCase):
         tracker=proxy.UsageStream()
         for byte in raw:tracker.feed(bytes([byte]))
         tracker.finish();self.assertEqual(tracker.usage,{'input':10,'output':2,'cached':3})
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, patch.dict(proxy.PROFILES, {'mimo': chat_route}):
             endpoint=directory+'/proxy.sock';server=proxy.Server(endpoint,proxy.Handler)
             server.slots=threading.BoundedSemaphore(2)
             server.credential=server.opencode_credential='synthetic-go';server.litellm_credential='synthetic-litellm'
@@ -161,7 +170,7 @@ class ProxyRouteTests(unittest.TestCase):
                         self.assertEqual(wire['session_id'], 'synthetic')
                         self.assertNotIn('x-opencode-session', args[3])
                     if alias == 'mimo':
-                        self.assertEqual(record.call_args.args[2], {'input':10,'output':1,'cached':4})
+                        self.assertEqual(record.call_args.args[2], {'input':10,'output':1,'cached':0})
             finally:server.shutdown();server.server_close();thread.join()
 
 

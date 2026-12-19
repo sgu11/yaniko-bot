@@ -21,7 +21,7 @@ TARGETS = {
               'config/yaniko/model-profile.json': '/etc/yaniko-bot/model-profile.json'},
     'image': {'config/yaniko/image-profile.json': '/etc/yaniko-bot/image-profile.json'},
 }
-PROFILES = {'model': ('muse', 'deepseek', 'mimo'),
+PROFILES = {'model': ('deepseek', 'deepseek-fast', 'astra', 'ember', 'helium'),
             'image': ('flare', 'sunburst', 'banana')}
 RECEIPT_ROOT = Path('/root')
 RUNTIME = Path('/run/user/1003')
@@ -383,9 +383,19 @@ def apply_locked(payload):
     if payload['profile'] not in PROFILES[kind]:
         raise ValueError('unknown profile')
     image = payload['image']
-    identity = run(*DOCKER, 'image', 'inspect', image, '--format', '{{.Id}} {{.Architecture}} {{.Os}}')
-    if identity != image.split('@', 1)[1] + ' arm64 linux':
-        raise ValueError('image identity changed')
+    if '@' in image:
+        identity = run(*DOCKER, 'image', 'inspect', image, '--format', '{{.Id}} {{.Architecture}} {{.Os}}')
+        if identity != image.split('@', 1)[1] + ' arm64 linux':
+            raise ValueError('image identity changed')
+    elif image.startswith('local/yaniko-bot-runtime:'):
+        identity = run(*DOCKER, 'image', 'inspect', image, '--format',
+                       '{{.Id}} {{.Architecture}} {{.Os}} {{index .Config.Labels "yaniko.runtime"}}')
+        parts = identity.split()
+        if (len(parts) != 4 or not parts[0].startswith('sha256:') or len(parts[0]) != 71
+                or parts[1:] != ['arm64', 'linux', 'yaniko-python-lightweight']):
+            raise ValueError('image identity changed')
+    else:
+        raise ValueError('unsupported runtime image')
     blobs, result = inspect_selection(payload, targets)
     if not result['ok'] or payload.get('check'):
         return {**result, **({'preflight': True} if result['ok'] else {})}

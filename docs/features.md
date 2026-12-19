@@ -6,7 +6,7 @@
 | --- | --- |
 | `/help` | Available features and invocation rules |
 | `/status` | Selected conversation, image and video capabilities |
-| `/model` | Current models. Designated admins can change server profiles. `/model astra` selects GPT-6.3 Astra via LiteLLM OpenAI Responses. `/model astra fast` (also `/model astra-fast`) requests priority service with low reasoning fixed across tasks. `/model ember` selects Muse Ember 1.1 Free for conversation. `/model banana` selects Nano Banana 3 for images. |
+| `/model` | Show the active models. Designated admins can select `/model deepseek`, `/model deepseek fast`, `/model astra`, `/model ember` (paid Muse Ember 1.1) or `/model helium` for conversation. Image generation has independent choices `/model flare`, `/model sunburst` and `/model banana`. |
 | `/usage` | Discord-attributed model usage and available KRW estimates. Unpriced routes stay explicitly unpriced. |
 | `/news <query>` | Up to five recent Google News headlines. Ask separately for source-body research. |
 | `/peer <question>` | Bounded exchange with a configured bot. `/peer 소개` requests an introduction and `/peer 취소` ends the exchange. |
@@ -14,6 +14,12 @@
 | `$ticker` | Direct price or historical chart from a supported symbol or alias. Exact aliases precede autocomplete. |
 
 See the [capability registry](../scripts/yaniko/capabilities.py) for command forms and the [relay](../scripts/yaniko/discord-relay.py) for admission rules.
+
+Mention Yaniko in a reply to a captioned photo to ask about both the text
+and the image. A question such as “왜 그런 거야?” needs no image keyword.
+The relay takes up to two supported photos from the immediate same-channel
+parent. A new attachment, a linked source or a caption-only request takes
+precedence. A bare mention on a captioned photo asks for a reaction.
 
 See the [benchmark results](../README.en.md#benchmark-results) for the
 48-task conversation comparison and the separate Fast timing runs.
@@ -47,20 +53,34 @@ Research turns prioritize reading verified candidate URLs. When a candidate is
 still unread near the iteration limit, a bounded research turn can reserve one
 additional iteration while time remains for the final answer. A reply that
 contains internal tool markup can be regenerated once using captured evidence.
-Successful web results can be reused within the same bounded turn. Recovery
-keeps whole records and prefers extracted text over search snippets.
+Quick searches can preview up to two distinct URLs per turn. If an excerpt
+omits a condition, the model can still request the page. A matching complete
+Firecrawl result can satisfy the same fast read within that turn. A short or
+truncated preview leaves the full read available. Recovery keeps whole
+records and prefers extracted text over search snippets.
 
 DeepSeek can prefetch evidence before the first answer call for short public
-research requests. The worker derives a search seed from the current question.
+research requests. A quick turn needs a public lookup cue to trigger prefetch.
+The worker derives a search seed from the current question.
 For longer or specialized queries the host starts a bounded non-thinking
 DeepSeek Flash planner alongside lexical search, then merges up to two extra
 result lists by reciprocal rank. No conversation history is sent to the planner.
 Explicit links, contextual replies, specialist tools and visual requests keep
 their regular tool flow. Urgency and symptom markers skip review.
 
-Jev reviews up to two public excerpts and can trigger one supplementary lookup
-without rejecting partial evidence. DeepSeek can answer from the excerpts
-without tools. Missing sources or an unresolved gap keep tools available.
+The host reviews up to two public excerpts once per eligible turn. Jev handles
+ordinary lookups. Gemini Decision 2 handles extended research and questions
+with comparisons, exceptions, multiple conditions or sources. The worker can
+flag the need for a cross-check when a search term is shorter than the question.
+Page text never selects a model. Queries matching the private-input filter
+stay on Jev, which advertises zero data retention. Gemini Decision 2 does
+not advertise that guarantee.
+
+The selected judge has 1.8 seconds. A sufficiency score below 0.5 or no page
+with relevance of at least 0.5 can trigger one supplementary lookup.
+DeepSeek can answer from the excerpts without tools once the evidence is
+sufficient or a new excerpt fills a gap. A timeout, a mismatched model or
+an unresolved gap keeps the excerpts and the normal tools available.
 Planner and judge calls share the provider budget and have separate usage
 records. Astra keeps its model-led research with review on eligible searches.
 Ember keeps its own tool loop. Quick Astra and JSON-only DeepSeek skip review.
@@ -82,6 +102,11 @@ fence around a parseable object or array, preserving the payload.
 
 ## Delivery and evidence
 
+- On a retryable failure, including explicit `insufficient_quota` inside an
+  HTTP 200 Responses result, Astra can retry once with paid Muse Ember 1.1.
+  DeepSeek and Ember use Luna for recovery. The proxy retains the original
+  attachments and leaves the server selection unchanged. Failed attempts
+  without usage remain unknown.
 - Ordinary replies send the completed response. Exact-format and peer turns
   keep final-only delivery. Eligible market analysis can send one verified
   quote update before the final analysis. Configured research commentary is

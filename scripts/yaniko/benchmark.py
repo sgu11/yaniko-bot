@@ -11,7 +11,8 @@ OPTIONS = (
 )
 HELP = '벤치마크 조회 옵션\n' + '\n'.join(f'`{command}` — {label}' for command, label in OPTIONS)
 QUALITY_NOTE = '성공 표본 기준. 품질은 첫 반복 점수(100점)다냐.'
-BOT_NOTE = ('2026-12-13 · 혼합 자료 48과제 · low 요청. 시간은 완료 건, 품질은 실패를 포함한 전체 기준이다냐.')
+BOT_NOTE = ('DeepSeek Fast·Ember·Helium 2026-12-19 · DeepSeek 2026-12-14 · Astra 2026-12-13\n'
+            '혼합 자료 48과제 · low 요청. 시간은 완료 건, 품질은 실패를 포함한 전체 기준이다냐.')
 BOT_TITLE = '복합 질문·검색·분석 v2'
 
 

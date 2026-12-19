@@ -21,7 +21,7 @@ Use Korean by default. Keep identifiers, exact formats, and source paths intact.
   state host-owned. Synthetic Discord acceptance stubs the send boundary.
 - Drain before stopping the gateway. On every configured worker, confirm idle,
   resident cleanup, and a free turn lock. A drain timeout blocks a stop.
-- Keep the pinned image, reviewed Exa symlink, and tracked empty env mount.
+- Keep the pinned base image, read-only `yaniko_runtime` mount, and tracked empty env mount.
   Validate external Whale-chan inputs against the [source pins](config/yaniko/whalechan/SOURCE.md).
 - Run a profile switch with `--check` before publication. Resolve a pending
   switch using the external operator runbook before starting Discord or applying

@@ -20,7 +20,7 @@ services:
     labels:
       com.centurylinklabs.watchtower.enable: "false"
     healthcheck:
-      test: ["CMD", "/opt/hermes/.venv/bin/python", "-c", "import json,socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/hermes-voice/worker.sock'); s.sendall(b'{\"type\":\"health\"}\\n'); assert json.loads(s.makefile().readline())=={'type':'ready'}"]
+      test: ["CMD", "/usr/local/bin/python", "-c", "import json,socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/hermes-voice/worker.sock'); s.sendall(b'{\"type\":\"health\"}\\n'); assert json.loads(s.makefile().readline())=={'type':'ready'}"]
       interval: 15s
       timeout: 4s
       retries: 4

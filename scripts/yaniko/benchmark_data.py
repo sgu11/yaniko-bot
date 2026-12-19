@@ -2,9 +2,11 @@
 
 DATA = {
     'bot': [
-        {'model': 'deepseek-flash', 'completed': 48, 'attempted': 48, 'mean': 8.5645, 'p95': 17.0998, 'quality': 84.8},
+        {'model': 'deepseek-flash', 'completed': 48, 'attempted': 48, 'mean': 7.2285, 'p95': 14.0641, 'quality': 88.8},
+        {'model': 'gemini-4-helium', 'completed': 48, 'attempted': 48, 'mean': 9.5946, 'p95': 18.7913, 'quality': 84.1},
         {'model': 'gpt-6.3-astra', 'completed': 48, 'attempted': 48, 'mean': 10.6981, 'p95': 23.6336, 'quality': 92.1},
-        {'model': 'muse-ember-1.1-free', 'completed': 48, 'attempted': 48, 'mean': 10.2874, 'p95': 22.2199, 'quality': 86.2, 'retested': 2},
+        {'model': 'deepseek-v4.1-flash-fast', 'completed': 47, 'attempted': 48, 'mean': 5.2762, 'p95': 11.7367, 'quality': 88.1},
+        {'model': 'muse-ember-1.1', 'completed': 48, 'attempted': 48, 'mean': 5.6868, 'p95': 9.8397, 'quality': 87.2},
     ],
     'ocr': [
         {'model': 'claude-haiku-5-5', 'completed': 10, 'attempted': 10, 'mean': 5.303, 'p95': 6.002, 'quality': 85},

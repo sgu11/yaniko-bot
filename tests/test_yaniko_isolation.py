@@ -95,7 +95,7 @@ class IsolationTests(unittest.TestCase):
             "/run/opencode-go.sock": "/run/yaniko-bot-model-proxy/proxy.sock",
             "/opt/yaniko-bot/socket-bridge.py": "/srv/yaniko-bot/artifacts/socket-bridge.py",
             "/opt/yaniko-bot/bundled-plugins": "/etc/yaniko-bot/bundled-plugins",
-            "/opt/hermes/plugins/web/keyless_mcp.py": "/srv/yaniko-bot/artifacts/keyless_mcp.py",
+            "/opt/yaniko-bot/yaniko_runtime": "/srv/yaniko-bot/artifacts/yaniko_runtime",
         }
         for destination, source in required.items():
             self.assertEqual(self.mounts[destination], (source, False))
@@ -166,13 +166,10 @@ class IsolationTests(unittest.TestCase):
         runtime = ast.parse(module.RUNTIME)
         function = next(node for node in runtime.body if isinstance(node, ast.FunctionDef) and node.name == 'safe_plugin_checks')
         fake_os = Mock(ST_RDONLY=1)
-        names = ['exa', 'x-cookie-search', 'convert-time', 'cpa-image', 'cpa-x-search', 'data-chart', 'web-broker']
+        names = ['x-cookie-search', 'convert-time', 'cpa-image', 'cpa-x-search', 'data-chart', 'web-broker']
         fake_os.listdir.side_effect = lambda path: names if path == '/view' else ['__init__.py', 'plugin.yaml']
-        fake_os.path.islink.return_value = True
-        fake_os.readlink.return_value = '/opt/hermes/plugins/web/exa'
         fake_os.statvfs.return_value.f_flag = 1
         fake_os.lstat.return_value.st_mode = stat.S_IFDIR | 0o755
-        fake_os.access.return_value = False
         scope = {'os': fake_os, 'stat': stat}
         exec(compile(ast.Module(body=[function], type_ignores=[]), 'safe-plugin-check', 'exec'), scope)
         check = scope['safe_plugin_checks']

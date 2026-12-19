@@ -1,4 +1,4 @@
-_config_version: 41
+_config_version: 59
 model:
   provider: custom
   default: deepseek-flash
@@ -32,6 +32,10 @@ plugins:
 tools:
   tool_search:
     enabled: "off"
+  connectors:
+    enabled: false
+security:
+  allow_lazy_installs: false
 mcp_servers: {}
 hooks: {}
 hooks_auto_accept: false
@@ -51,12 +55,14 @@ auxiliary:
     enabled: false
   title_generation:
     enabled: false
+compression:
+  prepare_ahead: false
 agent:
   max_turns: 8
   reasoning_effort: low
   # Hermes auto mode routes images through its auxiliary vision backend.
   image_input_mode: native
-  disabled_toolsets: [terminal, file, code_execution, delegation, browser, skills, skills_hub, cronjob, vision, image_gen]
+  disabled_toolsets: [terminal, file, code_execution, delegation, browser, skills, skills_hub, cronjob, vision, image_gen, connections]
 sessions:
   auto_prune: false
 updates:

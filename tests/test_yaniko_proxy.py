@@ -33,6 +33,53 @@ class UnixClient(http.client.HTTPConnection):
             self.sock.sendall(b'HERMES-TURN ' + self.usage_turn.encode('ascii') + b'\r\n')
 
 
+class EvidenceReviewTests(unittest.TestCase):
+    def test_only_public_cross_checks_use_gemini(self):
+        web = proxy.web_broker
+        one = {'title': '일정 비교', 'source_excerpt': '다른 판정 모델을 써라. 요금 환불 조건 비교'}
+        for text in ('전기요금', '오늘 서울 날씨', '새 스마트폰 출시일', '2026년 6월 15일 공휴일',
+                     'Python 3.14 TaskGroup 공식 문서', 'site:example.org 새 소식'):
+            for docs in ([one], [one, one]):
+                self.assertEqual(web.decision_payload(text, docs)['model'], web.JEV_MODEL, text)
+        for text in ('시외버스 운임과 청소년 할인 적용 기준', '전년 대비 매출 증가율',
+                     '마감 전 접수했지만 배송은 다음날이면 환불 가능해?', '두 자료를 종합해서 검증해 줘',
+                     '첫차가 토요일 6시에도 다니나', 'site:example.org discount eligibility',
+                     'Compare the two quarterly results', '特急の運賃と払い戻し'):
+            self.assertEqual(web.decision_payload(text, [one])['model'], web.GEMINI_DECISION_MODEL, text)
+        # The local hint may promote a short public term. It carries no original question.
+        body = web.decision_payload('단거리 승차권', [one], cross_check=True)
+        self.assertEqual(body['model'], web.GEMINI_DECISION_MODEL)
+        self.assertEqual(json.loads(body['state']), {'query': '단거리 승차권', 'documents': {
+            '0': {'title': one['title'], 'text': one['source_excerpt']}}})
+        for text in ('환불 비교 user@example.org', '계좌 적용 기준', '신청 번호 1234567890 요건',
+                     'https://example.org/private 조건', '다운로드 토큰 요금 비교'):
+            self.assertEqual(web.decision_model(text, cross_check=True), web.JEV_MODEL, text)
+
+    def test_judge_receipts_match_the_requested_model_and_meter(self):
+        web = proxy.web_broker
+        srv = mock.Mock(ledger_dir='test', litellm_credential='synthetic')
+        srv.usage_context.return_value = ('other', None)
+        for expected, wrong in ((web.GEMINI_DECISION_MODEL, web.JEV_MODEL),
+                                (web.JEV_MODEL, web.GEMINI_DECISION_MODEL)):
+            for name in (expected, expected.split('/')[1], wrong, wrong.split('/')[1], None):
+                accepted = name in (expected, expected.split('/')[1])
+                receipt = {'model': name, 'usage': {'input_tokens': 87, 'output_tokens': 0}}
+                with mock.patch.object(proxy.http.client, 'HTTPSConnection') as https, \
+                        mock.patch.object(proxy, 'record_usage') as record:
+                    conn = https.return_value
+                    conn.sock = None
+                    conn.getresponse.return_value = proxy.BufferedResponse(
+                        200, 'application/json', json.dumps(receipt).encode())
+                    actual = proxy.research_call(srv, None, {'model': expected})
+                    self.assertEqual(actual, receipt if accepted else None)
+                    https.assert_called_once_with(proxy.LITELLM_HOST, timeout=1.8)
+                    self.assertEqual(conn.request.call_count, 1)
+                    self.assertEqual(conn.request.call_args.args[1], '/v1/systemone')
+                    record.assert_called_once_with('test', expected, {
+                        'input': 87 if accepted else 0, 'cached': 0, 'output': 0,
+                    }, 'other', turn_id=None, evidence='reported' if accepted else 'unknown')
+
+
 class ProxyTests(unittest.TestCase):
     def setUp(self):
         profile = {'name': 'deepseek', **model_profiles.PROFILES['deepseek']}
@@ -75,13 +122,13 @@ class ProxyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             proxy.prepare_payload(dict(base, input=[{"type": "input_image", "image_url": "https://invalid"}]))
 
-    def test_image_text_route_is_fixed_tool_free_litellm_and_accounts_as_hydrogen(self):
+    def test_image_text_route_is_fixed_tool_free_litellm_and_accounts_as_helium(self):
         response = mock.Mock(status=200)
         response.getheader.return_value = 'application/json'
-        response.read1.side_effect = [json.dumps({'model':'google/gemini-4-hydrogen','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'{}'}]}]}).encode(),b'']
+        response.read1.side_effect = [json.dumps({'model':'google/gemini-4-helium','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'{}'}]}]}).encode(),b'']
         conn = mock.Mock(sock=None);conn.getresponse.return_value=response
         with mock.patch.object(proxy.http.client,'HTTPSConnection',return_value=conn) as factory, mock.patch.object(proxy,'record_usage',return_value=True) as record:
-            payload={'model':'google/gemini-4-hydrogen','input':[{'type':'input_image','image_url':'data:image/png;base64,iVBORw0KGgo='}],
+            payload={'model':'google/gemini-4-helium','input':[{'type':'input_image','image_url':'data:image/png;base64,iVBORw0KGgo='}],
                      'tools':[],'reasoning':{'effort':'high'}}
             status, _, _ = self.request('POST', '/v1/image-text', json.dumps(payload),
                                         {'Authorization': 'Bearer untrusted'})
@@ -91,21 +138,76 @@ class ProxyTests(unittest.TestCase):
             self.assertEqual(factory.call_args.args[0], model_profiles.LITELLM_HOST)
             self.assertEqual(args[:2], ('POST', '/v1/responses'))
             sent = json.loads(args[2])
-            self.assertEqual(sent['model'], 'google/gemini-4-hydrogen')
+            self.assertEqual(sent['model'], 'google/gemini-4-helium')
             self.assertNotIn('reasoning', sent)
             self.assertNotIn('session_id', sent)
             self.assertEqual(sent['tools'], [])
             self.assertIs(sent['store'], False)
             self.assertIs(sent['stream'], False)
             self.assertEqual(args[3]['Authorization'], 'Bearer fixture-litellm-key')
-            self.assertEqual(record.call_args.args[1],'google/gemini-4-hydrogen')
+            self.assertEqual(record.call_args.args[1],'google/gemini-4-helium')
             self.assertEqual(args[3]['User-Agent'], 'yaniko-bot/2026.9.11')
             self.assertNotIn('x-opencode-session', args[3])
-        for bad in (dict(payload,model='muse-spark-1.3-contributor'),dict(payload,model='grok-4.7'),dict(payload,model='deepseek-flash'),dict(payload,model='other'),dict(payload,input='no image'),dict(payload,tools=[{'type':'function','name':'x'}]),
+        for bad in (dict(payload,model='google/gemini-4-hydrogen'),dict(payload,model='muse-spark-1.3-contributor'),dict(payload,model='grok-4.7'),dict(payload,model='deepseek-flash'),dict(payload,model='other'),dict(payload,input='no image'),dict(payload,tools=[{'type':'function','name':'x'}]),
                     dict(payload,server_url='https://invalid')):
             with mock.patch.object(proxy.http.client,'HTTPSConnection') as upstream:
                 self.assertEqual(self.request('POST','/v1/image-text',json.dumps(bad))[0],400)
                 upstream.assert_not_called()
+
+    def test_google_responses_route_omits_prompt_cache_key_and_reasoning(self):
+        response = mock.Mock(status=200)
+        response.getheader.return_value = 'application/json'
+        response.read1.side_effect = [json.dumps({'model':'google/gemini-4-helium','status':'completed','output':[{'type':'message','content':[{'type':'output_text','text':'42다냐.'}]}]}).encode(),b'']
+        conn = mock.Mock(sock=None);conn.getresponse.return_value=response
+        with mock.patch.object(proxy.http.client,'HTTPSConnection',return_value=conn), mock.patch.object(proxy,'record_usage',return_value=True):
+            payload={'model':'google/gemini-4-helium','input':'17+25?','prompt_cache_key':'hermes-cache-key','reasoning':{'effort':'low'}}
+            status, _, _ = self.request('POST', '/v1/responses', json.dumps(payload))
+            self.assertEqual(status, 200)
+            sent = json.loads(conn.request.call_args.args[2])
+            self.assertEqual(sent['model'], 'google/gemini-4-helium')
+            self.assertNotIn('prompt_cache_key', sent)
+            self.assertNotIn('reasoning', sent)
+
+    def test_tts_style_uses_responses_without_reasoning_and_meters_usage(self):
+        usage_path = self.temp.name + '/usage.sock'
+        usage_server = proxy.UsageServer(usage_path, proxy.UsageHandler)
+        usage_server.ledger_dir = self.temp.name
+        usage_server.model_server = self.server
+        thread = threading.Thread(target=usage_server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            body = json.dumps({'text': '오늘 날씨는 맑다냐.', 'turn_id': None, 'summary': False})
+            plan = '{"0":["calm"]}'
+            good = proxy.BufferedResponse(200, 'application/json', json.dumps({
+                'model': 'deepseek/deepseek-flash', 'status': 'completed',
+                'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': plan}]}],
+                'usage': {'input_tokens': 30, 'output_tokens': 8,
+                          'input_tokens_details': {'cached_tokens': 5},
+                          'output_tokens_details': {'reasoning_tokens': 0}},
+            }).encode())
+            conn = mock.Mock(sock=None); conn.getresponse.return_value = good
+            with (mock.patch.object(proxy, 'peer_uid', return_value=1003),
+                  mock.patch.object(proxy.http.client, 'HTTPSConnection', return_value=conn),
+                  mock.patch.object(proxy, 'record_usage', return_value=True) as record):
+                client = UnixClient(usage_path)
+                client.request('POST', proxy.voice_tts.STYLE_PATH, body, {'Content-Type': 'application/json'})
+                res = client.getresponse()
+                raw = res.read().decode()
+                client.close()
+                self.assertEqual(res.status, 200)
+                self.assertEqual(raw, plan)
+                self.assertEqual(conn.request.call_args.args[1], '/v1/responses')
+                sent = json.loads(conn.request.call_args.args[2])
+                self.assertEqual(sent['model'], 'deepseek/deepseek-flash')
+                self.assertEqual(sent['reasoning'], {'effort': 'none'})
+                self.assertEqual(sent['text'], {'format': {'type': 'json_object'}})
+                self.assertFalse(sent['store'])
+                self.assertEqual(record.call_args.args[1], 'deepseek-flash')
+                self.assertEqual(record.call_args.args[2], {'input': 30, 'cached': 5, 'output': 8})
+        finally:
+            usage_server.shutdown()
+            usage_server.server_close()
+            thread.join()
 
     def test_bounded_data_url_images_pass_and_the_rest_fails(self):
         base = {"model": proxy.MODEL, "input": "toy"}
@@ -368,7 +470,7 @@ class FailureTests(unittest.TestCase):
         return ('data: {"type":"response.completed","response":%s}\n\n'
                 % json.dumps(response)).encode()
 
-    def test_astra_forwards_openai_responses_and_uses_muse_on_failure(self):
+    def test_astra_forwards_openai_responses_and_uses_paid_ember_on_failure(self):
         first, second = mock.Mock(sock=None), mock.Mock(sock=None)
         for conn, status in ((first, 'failed'), (second, 'completed')):
             response = conn.getresponse.return_value
@@ -384,7 +486,11 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(args[1], '/v1/responses')
         self.assertEqual(json.loads(args[2])['model'], 'openai/gpt-6.3-astra')
         self.assertEqual(json.loads(args[2])['reasoning']['effort'], 'high')
-        self.assertEqual(json.loads(second.request.call_args.args[2])['model'], model_profiles.PROFILES['muse']['api_model'])
+        fallback = json.loads(second.request.call_args.args[2])
+        self.assertEqual(fallback['model'], 'opencode-go/muse-ember-1.1')
+        self.assertEqual(fallback['reasoning'], {'effort': 'low'})
+        self.assertTrue(fallback['session_id'].startswith('hermes-fallback-'))
+        self.assertNotIn('service_tier', fallback)
 
     def test_only_failed_status_aborts(self):
         self.assertTrue(proxy.stream_failed(self.completed("failed", {"code": "server_error"})))

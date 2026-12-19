@@ -1,4 +1,4 @@
-"""Resident Hermes process for the Yaniko voice service."""
+"""Resident lightweight-runtime process for the Yaniko voice service."""
 import asyncio
 import inspect
 import json
@@ -355,13 +355,12 @@ def normalize_quote_symbol(symbol):
 
 
 def _load_keyless_mcp():
-    """Lazy-load reviewed keyless_mcp override (avoids top-level plugins.web import in unit tests)."""
-    for mod_name in ("keyless_mcp", "plugins.web.keyless_mcp"):
-        try:
-            return __import__(mod_name, fromlist=["exa_search_keyless", "exa_extract_keyless"])
-        except Exception:
-            continue
-    return None
+    """Return the Yaniko runtime keyless Exa client."""
+    try:
+        from yaniko_runtime import keyless_exa
+        return keyless_exa
+    except Exception:
+        return None
 
 
 def _call_with_optional_timeout(fn, *args, timeout=None, **kwargs):
@@ -723,7 +722,9 @@ class VoiceTools:
         return {"ok": True, "status": "handed_off"}
 
     def register(self):
-        from tools.registry import registry
+        from yaniko_runtime.tools import ToolRegistry
+        registry = ToolRegistry()
+        self.registry = registry
 
         def register_single(name, argument, description, fn):
             schema = {"name": name, "description": description, "parameters": {
@@ -770,6 +771,7 @@ class VoiceTools:
             schema=handoff_schema,
             handler=lambda args, **kwargs: json.dumps(self.continue_deep_research(args), ensure_ascii=False),
         )
+        return registry
 
     def turn(self, text, history, tried_quote=False, weather_request=None, followup_context="", *, stream_segments=False):
         now = datetime.now(ZoneInfo("Asia/Seoul"))
@@ -1085,21 +1087,24 @@ def main():
 
     prepare_home()
     try:
-        sys.path.insert(0, "/opt/hermes")
-        from run_agent import AIAgent
+        from yaniko_runtime.agent import YanikoAgent
         settings = json.loads(Path("/run/secrets/hermes_voice_model").read_text())
         web_broker.WEB_BROKER_HOST = os.environ["VOICE_WEB_HOST"]
         web_broker.EXTRACT_TIMEOUT = 12
         backend = VoiceTools(emit)
-        backend.register()
-        agent = AIAgent(model=settings["model"], provider="custom", requested_provider="custom",
-                         api_mode="chat_completions", base_url=settings["base_url"], api_key=settings["api_key"],
-                         enabled_toolsets=["voice"], reasoning_config={"enabled": False},
-                         max_iterations=SINGLE.max_iterations, run_budget_seconds=SINGLE.run_budget_seconds, quiet_mode=True,
-                         save_trajectories=False, verbose_logging=False, skip_context_files=True,
-                         load_soul_identity=False, skip_memory=True, skip_background_review=True,
-                         session_db=None, checkpoints_enabled=False, platform="cli",
-                         ephemeral_system_prompt=(ROOT / "SOUL.md").read_text())
+        registry = backend.register()
+        soul_path = ROOT / "SOUL.md"
+        if not soul_path.is_file():
+            soul_path = ROOT.parents[1] / "config/yaniko/voice/SOUL.md"
+        agent = YanikoAgent(
+            model=settings["model"], provider="custom", api_mode="chat_completions",
+            base_url=settings["base_url"], api_key=settings["api_key"],
+            reasoning_config={"enabled": False},
+            registry=registry, enabled_toolsets=["voice"],
+            max_iterations=SINGLE.max_iterations, run_budget_seconds=SINGLE.run_budget_seconds,
+            ephemeral_system_prompt=soul_path.read_text(encoding="utf-8"),
+            load_soul_identity=False,
+        )
         agent._persist_disabled = True
         if {tool["function"]["name"] for tool in agent.tools} != TOOLS:
             emit({"type": "init_error", "reason": "toolset"})

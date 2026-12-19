@@ -10,7 +10,9 @@ from types import SimpleNamespace as NS
 live = '--live' in sys.argv
 root = Path('/usr/local/libexec/yaniko-bot-discord') if live else Path(__file__).resolve().parents[1] / 'scripts/yaniko'
 sys.path.insert(0, str(root))
-from model_profiles import PROFILES
+from capabilities import FEATURES, MODEL_FEATURES
+from model_profiles import PROFILES, SELECTABLE_PROFILES
+from image_profiles import IMAGE_PROFILES
 filename = Path('/usr/local/libexec/yaniko-bot-discord-relay') if live else root / 'discord-relay.py'
 spec = importlib.util.spec_from_loader('model_admin_relay', SourceFileLoader('model_admin_relay', str(filename)))
 relay = importlib.util.module_from_spec(spec)
@@ -19,7 +21,7 @@ spec.loader.exec_module(relay)
 
 async def main():
     settings = relay.Settings('synthetic-token', 10000000000000001, 10000000000000002, 10000000000000003)
-    selected = {'conversation': 'luna', 'image': 'flare'}
+    selected = {'conversation': 'deepseek', 'image': 'flare'}
     calls = []
     async def model(alias=None):
         calls.append(('model', alias))
@@ -42,53 +44,67 @@ async def main():
         msg = NS(id=100 + len(sent), guild=NS(id=settings.guild_id), channel=NS(id=settings.channel_id),
                  author=NS(id=user, bot=False), webhook_id=None, created_at=datetime.now(timezone.utc) + timedelta(seconds=1),
                  mentions=[], content=text, attachments=[])
+        before = len(sent)
         await app.handle(msg, 10000000000000004, send)
-        assert sent
+        assert len(sent) == before + 1
         return sent[-1]
     if not relay.MODEL_ADMIN_ID:
         relay.MODEL_ADMIN_ID = 10000000000000099
     other = 10000000000000009
-    assert '`/model ember`' in await command('/model', other)
-    calls.clear()
-    assert '관리자' in await command('/model sol', other)
-    assert '관리자' in await command('/model sunburst', other)
-    assert '관리자' in await command('/model banana', other)
-    assert '관리자' in await command('/model ember', other)
-    assert not calls and selected == {'conversation': 'luna', 'image': 'flare'}
-    assert 'gpt-6.2-sol' in await command('/model sol', relay.MODEL_ADMIN_ID)
-    assert 'sunburst' in (await command('/model sunburst', relay.MODEL_ADMIN_ID)).lower()
-    assert 'gemini-nano-banana-3' in await command('/model banana', relay.MODEL_ADMIN_ID)
-    before = list(calls)
-    for user in (other, relay.MODEL_ADMIN_ID):
-        assert '일회성' in await command('/model opus 질문', user)
-        assert '일회성' in await command('/model sol fast 질문', user)
-    assert calls == before and selected == {'conversation': 'sol', 'image': 'banana'}
-    assert 'priority' in (await command('/model sol fast', relay.MODEL_ADMIN_ID)).lower() or selected['conversation'] == 'sol-fast'
-    assert selected['conversation'] == 'sol-fast'
-    assert '관리자' in await command('/model astra fast', other)
-    for command_text in ('/model astra fast', '/model astra-fast'):
-        assert 'gpt-6.3-astra-fast' in await command(command_text, relay.MODEL_ADMIN_ID)
-        assert selected['conversation'] == 'astra-fast'
-        assert 'openai/gpt-6.3-astra (Fast)' in await command('/model', other)
-    assert '관리자' in await command('/model sol ultrafast', other)
-    await command('/model sol ultrafast', relay.MODEL_ADMIN_ID)
-    assert selected['conversation'] == 'sol-ultrafast'
+    expected = {'deepseek': 'deepseek/deepseek-flash',
+                'deepseek-fast': 'opencode-go/deepseek-v4.1-flash-fast',
+                'astra': 'openai/gpt-6.3-astra',
+                'ember': 'opencode-go/muse-ember-1.1', 'helium': 'google/gemini-4-helium'}
+    assert tuple(expected) == SELECTABLE_PROFILES
+    assert 'muse' not in PROFILES
     status = await command('/model', other)
-    assert PROFILES['sol-ultrafast']['api_model'] in status
-    assert 'google/gemini-nano-banana-3' in status
-    for invalid in ('/model sol ultrafast 이번만', '/model luna ultrafast'):
-        assert await command(invalid, relay.MODEL_ADMIN_ID) == relay.MODEL_HELP
-    for alias in ('neon', 'argon', 'hydrogen'):
-        expected = 'google/gemini-4-' + alias
-        assert PROFILES[alias]['model'] == expected
-        before = list(calls)
-        assert '관리자' in await command('/model ' + alias, other)
-        assert calls == before
-        assert expected in await command('/model ' + alias, relay.MODEL_ADMIN_ID)
-        assert selected['conversation'] == alias and selected['image'] == 'banana'
-    assert 'muse-ember-1.1-free' in await command('/model ember', relay.MODEL_ADMIN_ID)
-    assert selected['conversation'] == 'ember' and selected['image'] == 'banana'
-    assert 'opencode-go/muse-ember-1.1-free' in await command('/model', other)
+    assert expected['deepseek'] in status
+    for alias in (*expected, *IMAGE_PROFILES):
+        label = 'deepseek fast' if alias == 'deepseek-fast' else alias
+        assert f'`/model {label}`' in status
+    for feature in (FEATURES['model_switch'], MODEL_FEATURES['model_switch']):
+        assert '/model deepseek|deepseek fast|astra|ember|helium`' in feature and '유료' in feature
+    calls.clear()
+    for alias in (*expected, *IMAGE_PROFILES):
+        label = 'deepseek fast' if alias == 'deepseek-fast' else alias
+        assert '지정된 관리자' in await command('/model ' + label, other)
+    assert not calls and selected == {'conversation': 'deepseek', 'image': 'flare'}
+    for alias, api_model in expected.items():
+        assert PROFILES[alias]['api_model'] == api_model
+        label = 'deepseek fast' if alias == 'deepseek-fast' else alias
+        reply = await command('/model ' + label, relay.MODEL_ADMIN_ID)
+        assert f"`{PROFILES[alias]['model']}`" in reply
+        assert selected == {'conversation': alias, 'image': 'flare'}
+        assert f'`{api_model}`' in await command('/model', other)
+    reply = await command('/model deepseek-fast', relay.MODEL_ADMIN_ID)
+    assert f"`{PROFILES['deepseek-fast']['model']}`" in reply
+    assert selected == {'conversation': 'deepseek-fast', 'image': 'flare'}
+    reply = await command('/model helium', relay.MODEL_ADMIN_ID)
+    assert f"`{PROFILES['helium']['model']}`" in reply
+    for alias, image in IMAGE_PROFILES.items():
+        assert image['model'] in await command('/model ' + alias, relay.MODEL_ADMIN_ID)
+        assert selected == {'conversation': 'helium', 'image': alias}
+    assert 'google/gemini-nano-banana-3' in await command('/model', other)
+    calls.clear()
+    blocked = (set(PROFILES) - set(expected)) | {
+        'muse', 'astra fast', 'sol fast', 'sol ultrafast', 'astra 이번만', 'ember 질문',
+        'deepseek fast 질문', 'deepseek 질문',
+        'muse-spark-1.3-contributor', 'muse-ember-1.1-free', expected['ember'],
+        'jev', 'gemini-decision-2', 'opencode-go/gemini-decision-2'}
+    for alias in sorted(blocked):
+        assert f'`/model {alias}`' not in status
+        for user in (other, relay.MODEL_ADMIN_ID):
+            assert await command('/model ' + alias, user) == relay.MODEL_HELP
+    assert not calls and selected == {'conversation': 'helium', 'image': 'banana'}
+    usage = {'input': 2_000_000, 'cached': 1_000_000, 'output': 1_000_000}
+    assert round(relay.usage_cost('muse-ember-1.1', usage), 3) == 0.422
+    assert round(relay.usage_cost('deepseek-v4.1-flash-fast', usage), 3) == 3.012
+    assert round(relay.usage_cost('google/gemini-4-helium', usage), 3) == 9.075
+    assert round(relay.usage_cost('gemini-4-helium', usage), 3) == 9.075
+    assert round(relay.usage_cost('muse-spark-1.3-contributor', usage), 3) == 0.302
+    assert relay.usage_cost('muse-ember-1.1-free', usage) is None
+    assert relay.usage_cost('opencode-go/jev-1.14', usage) == 0.084
+    assert relay.usage_cost('opencode-go/gemini-decision-2', usage) == 0.20
     print('relay model policy: read, admin changes, deny and one-shot rejection passed')
 
 asyncio.run(main())

@@ -273,8 +273,9 @@ class StoredModelTests(unittest.TestCase):
                 self.assertEqual(server.profile, 'astra')
 
 
-    def test_retired_models_restore_default_and_cannot_be_selected(self):
-        for alias in ('terra', 'grok', 'grok-fast', 'sonnet', 'carbon', 'hy4-flash', 'haiku', 'minimax'):
+    def test_stored_models_migrate_without_reopening_retired_choices(self):
+        replacements = {'muse': 'ember', 'astra-fast': 'astra'}
+        for alias in (set(w.PROFILES) | w.RETIRED_PROFILES) - {'deepseek', 'deepseek-fast', 'astra', 'ember', 'helium'}:
             with self.subTest(alias=alias), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / 'model.json'
                 state = {'profile': alias, 'default': w.selected_profile()['name']}
@@ -282,7 +283,7 @@ class StoredModelTests(unittest.TestCase):
                 path.chmod(0o600)
                 with mock.patch.dict(os.environ, {'STATE_DIRECTORY': directory}):
                     with w.Server(str(Path(directory) / 'worker.sock'), w.Handler) as server:
-                        self.assertEqual(server.profile, state['default'])
+                        self.assertEqual(server.profile, replacements.get(alias, state['default']))
                         with self.assertRaises(ValueError):
                             server.select_model(alias)
                 self.assertEqual(json.loads(path.read_text()), state)

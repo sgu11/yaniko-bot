@@ -151,9 +151,9 @@ class VoiceAgentTests(unittest.TestCase):
         dockerfile = (ROOT / "config/yaniko/voice/Dockerfile").read_text(encoding="utf-8")
         self.assertIn("scripts/yaniko/prompt_modules.py", dockerfile)
         self.assertIn("scripts/yaniko/topic_routes.py", dockerfile)
-        self.assertIn("config/yaniko/overrides/keyless_mcp.py", dockerfile)
+        self.assertIn("scripts/yaniko/yaniko_runtime", dockerfile)
         copy_lines = [line for line in dockerfile.splitlines() if line.strip().startswith("COPY ")]
-        self.assertEqual(len(copy_lines), 4)
+        self.assertEqual(len(copy_lines), 5)
 
     def test_exa_keyless_fallback_for_search_and_extract_with_ssrf_and_truncation(self):
         seen_broker_calls = []

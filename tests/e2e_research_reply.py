@@ -202,7 +202,7 @@ async def synthetic():
             return json.dumps({'success':True, 'data':{'markdown':body_text, 'html':body,
                               'metadata':{'sourceURL':google_url,'ogUrl':'https://www.hankyung.com/article/' + day + '12345'}}}).encode()
         raise AssertionError('unexpected_public_endpoint')
-    with patch.object(market_news, 'read', public_http):
+    with patch.object(market_news, 'WEB_BROKER_HOST', 'broker.example.org'), patch.object(market_news, 'read', public_http):
         evidence = await market_news.collect(['KOSPI','KOSDAQ'])
     assert len(evidence['articles']) == 2 and all(row['body_verified'] for row in evidence['articles'])
     assert evidence['coverage'] == {'KOSPI':True, 'KOSDAQ':True}

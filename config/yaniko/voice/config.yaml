@@ -1,9 +1,13 @@
-_config_version: 41
+_config_version: 59
 platform_toolsets:
   cli: [voice]
 tools:
   tool_search:
     enabled: "off"
+  connectors:
+    enabled: false
+security:
+  allow_lazy_installs: false
 plugins:
   enabled: []
 mcp_servers: {}
@@ -23,6 +27,8 @@ auxiliary:
     enabled: false
   title_generation:
     enabled: false
+compression:
+  prepare_ahead: false
 sessions:
   auto_prune: false
 updates:
